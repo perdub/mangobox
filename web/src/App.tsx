@@ -267,7 +267,7 @@ export default function App() {
   const renderSidebarContent = () => (
     <div className="flex h-full flex-col">
       <div className="flex h-16 items-center gap-3 border-b border-outline-variant/60 px-5">
-        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-primary text-on-primary shadow-m3-1">
+        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-none bg-primary text-on-primary shadow-m3-1">
           <Activity className="h-5 w-5" />
         </div>
         <div className="min-w-0">
@@ -292,7 +292,7 @@ export default function App() {
                 }
               }}
               aria-current={active ? 'page' : undefined}
-              className={`flex min-h-[44px] w-full items-center gap-3 rounded-full px-4 py-2 text-sm font-medium transition duration-150 ${
+              className={`flex min-h-[44px] w-full items-center gap-3 rounded-none px-4 py-2 text-sm font-medium transition duration-150 ${
                 active
                   ? 'bg-primary-container text-on-primary-container font-semibold'
                   : 'text-on-surface-variant hover:bg-surface-high hover:text-on-surface'
@@ -306,7 +306,7 @@ export default function App() {
       </nav>
 
       <div className="border-t border-outline-variant/60 p-3 space-y-3">
-        <div className="rounded-2xl border border-outline-variant/60 bg-surface-container px-3.5 py-2.5 text-xs">
+        <div className="rounded-none border border-outline-variant/60 bg-surface-container px-3.5 py-2.5 text-xs">
           <div className="flex items-center justify-between text-on-surface-variant">
             <span>{t.app.supervisorLabel}</span>
             <span className="font-mono text-[11px] font-medium text-on-surface">
@@ -337,8 +337,8 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-surface text-on-surface flex">
-      {/* Desktop Navigation Drawer */}
-      <aside className="hidden lg:flex lg:w-64 lg:shrink-0 lg:flex-col border-r border-outline-variant/70 bg-surface-low">
+      {/* Desktop Navigation Drawer (sticky full-height rail) */}
+      <aside className="hidden lg:flex lg:sticky lg:top-0 lg:h-screen lg:w-64 lg:shrink-0 lg:flex-col lg:overflow-y-auto border-r border-outline-variant/70 bg-surface-low">
         {renderSidebarContent()}
       </aside>
 
@@ -353,7 +353,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => setMobileNavOpen(false)}
-              className="absolute right-3 top-2.5 inline-flex h-11 w-11 items-center justify-center rounded-full text-on-surface-variant hover:bg-surface-high"
+              className="absolute right-3 top-2.5 inline-flex h-11 w-11 items-center justify-center rounded-none text-on-surface-variant hover:bg-surface-high"
               aria-label={t.common.closeModal}
             >
               <X className="h-5 w-5" />
@@ -370,7 +370,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => setMobileNavOpen(true)}
-              className="inline-flex h-11 w-11 items-center justify-center rounded-full text-on-surface-variant hover:bg-surface-high lg:hidden"
+              className="inline-flex h-11 w-11 items-center justify-center rounded-none text-on-surface-variant hover:bg-surface-high lg:hidden"
               aria-label={t.app.toggleNav}
             >
               <Menu className="h-5 w-5" />
@@ -441,7 +441,7 @@ export default function App() {
       {toast && (
         <div
           role="status"
-          className={`fixed bottom-4 right-4 z-50 flex max-w-sm items-center gap-2.5 rounded-2xl border px-4 py-3 text-sm font-medium shadow-m3-3 ${
+          className={`fixed bottom-4 right-4 z-50 flex max-w-sm items-center gap-2.5 rounded-none border px-4 py-3 text-sm font-medium shadow-m3-3 ${
             toast.kind === 'success'
               ? 'border-on-success-container/25 bg-success-container text-on-success-container'
               : 'border-on-error-container/25 bg-error-container text-on-error-container'

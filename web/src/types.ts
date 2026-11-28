@@ -57,6 +57,7 @@ export interface TokenPublicDto {
   id: number;
   bot_id: number;
   name: string;
+  comment: string;
   token_prefix: string;
   allow_methods: string[];
   deny_methods: string[];
@@ -90,6 +91,7 @@ export interface TokenPublicDto {
 export interface CreateTokenRequest {
   bot_id: number;
   name: string;
+  comment?: string;
   allow_methods?: string[];
   deny_methods?: string[];
   allowed_chat_ids?: number[];
@@ -112,6 +114,7 @@ export interface CreateTokenRequest {
 
 export interface UpdateTokenPatch {
   name?: string;
+  comment?: string;
   allow_methods?: string[];
   deny_methods?: string[];
   allowed_chat_ids?: number[];

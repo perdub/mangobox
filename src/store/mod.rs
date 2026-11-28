@@ -124,6 +124,7 @@ impl SqliteStore {
             id: row.try_get("id")?,
             bot_id: row.try_get("bot_id")?,
             name: row.try_get("name")?,
+            comment: row.try_get("comment")?,
             token_hash: row.try_get("token_hash")?,
             token_prefix: row.try_get("token_prefix")?,
             allow_methods: parse_json_col(row, "allow_methods")?,
@@ -172,7 +173,7 @@ impl SqliteStore {
 
     async fn fetch_token_row(&self, token_id: i64) -> Result<Option<VirtualTokenRecord>> {
         let row = sqlx::query(
-            "SELECT id, bot_id, name, token_hash, token_prefix, allow_methods, deny_methods,
+            "SELECT id, bot_id, name, comment, token_hash, token_prefix, allow_methods, deny_methods,
                     allowed_chat_ids, allowed_ips, allowed_asns, auto_block_on_blacklist,
                     allow_file_download, rate_limit_rps, rate_limit_burst,
                     allow_updates, update_mode, routing_group, filter_update_types, filter_chat_ids,
@@ -284,7 +285,7 @@ impl StoreApi for SqliteStore {
         .await?;
 
         let token_rows = sqlx::query(
-            "SELECT id, bot_id, name, token_hash, token_prefix, allow_methods, deny_methods,
+            "SELECT id, bot_id, name, comment, token_hash, token_prefix, allow_methods, deny_methods,
                     allowed_chat_ids, allowed_ips, allowed_asns, auto_block_on_blacklist,
                     allow_file_download, rate_limit_rps, rate_limit_burst,
                     allow_updates, update_mode, routing_group, filter_update_types, filter_chat_ids,
@@ -438,16 +439,17 @@ impl StoreApi for SqliteStore {
 
         let res = sqlx::query(
             "INSERT INTO virtual_tokens (
-                bot_id, name, token_hash, token_prefix, allow_methods, deny_methods,
+                bot_id, name, comment, token_hash, token_prefix, allow_methods, deny_methods,
                 allowed_chat_ids, allowed_ips, allowed_asns, auto_block_on_blacklist,
                 allow_file_download, rate_limit_rps, rate_limit_burst,
                 allow_updates, update_mode, routing_group, filter_update_types, filter_chat_ids,
                 filter_user_ids, filter_command_prefixes, filter_callback_prefixes,
                 enabled, created_at, updated_at
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(input.bot_id)
         .bind(&input.name)
+        .bind(&input.comment)
         .bind(&token_hash)
         .bind(&token_prefix)
         .bind(serde_json::to_string(&input.allow_methods)?)
@@ -494,6 +496,7 @@ impl StoreApi for SqliteStore {
         };
 
         let name = patch.name.unwrap_or(existing.name);
+        let comment = patch.comment.unwrap_or(existing.comment);
         let allow_methods = patch.allow_methods.unwrap_or(existing.allow_methods);
         let deny_methods = patch.deny_methods.unwrap_or(existing.deny_methods);
         let allowed_chat_ids = patch.allowed_chat_ids.unwrap_or(existing.allowed_chat_ids);
@@ -535,7 +538,7 @@ impl StoreApi for SqliteStore {
 
         sqlx::query(
             "UPDATE virtual_tokens
-             SET name = ?, allow_methods = ?, deny_methods = ?, allowed_chat_ids = ?,
+             SET name = ?, comment = ?, allow_methods = ?, deny_methods = ?, allowed_chat_ids = ?,
                  allowed_ips = ?, allowed_asns = ?, auto_block_on_blacklist = ?,
                  allow_file_download = ?, rate_limit_rps = ?, rate_limit_burst = ?,
                  allow_updates = ?, update_mode = ?, routing_group = ?,
@@ -546,6 +549,7 @@ impl StoreApi for SqliteStore {
              WHERE id = ?",
         )
         .bind(name)
+        .bind(comment)
         .bind(serde_json::to_string(&allow_methods)?)
         .bind(serde_json::to_string(&deny_methods)?)
         .bind(serde_json::to_string(&allowed_chat_ids)?)
@@ -1502,6 +1506,7 @@ mod tests {
             .create_virtual_token(CreateTokenInput {
                 bot_id: bot.id,
                 name: "Worker1".into(),
+                comment: String::new(),
                 allow_methods: vec!["sendMessage".into()],
                 deny_methods: vec!["logOut".into()],
                 allowed_chat_ids: vec![-100123],

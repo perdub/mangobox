@@ -258,6 +258,9 @@ export interface Translations {
     form: {
       targetBot: string;
       tokenName: string;
+      randomizeName: string;
+      tokenComment: string;
+      tokenCommentPlaceholder: string;
       rbacSection: string;
       allowMethods: string;
       allowMethodsHint: string;
@@ -772,6 +775,9 @@ const EN: Translations = {
     form: {
       targetBot: 'Target Bot',
       tokenName: 'Token Name',
+      randomizeName: 'Random Bocchi Name',
+      tokenComment: 'Comment / Note (optional)',
+      tokenCommentPlaceholder: 'Service owner, environment, webhook contact, or purpose...',
       rbacSection: 'Method RBAC & Rate Limits',
       allowMethods: 'Allow Methods (comma-separated)',
       allowMethodsHint: 'Use * for all methods',
@@ -1290,6 +1296,9 @@ const RU: Translations = {
     form: {
       targetBot: 'Целевой бот',
       tokenName: 'Имя токена',
+      randomizeName: 'Случайное имя (Bocchi)',
+      tokenComment: 'Комментарий (необязательно)',
+      tokenCommentPlaceholder: 'Владелец сервиса, контур, назначение ключа...',
       rbacSection: 'RBAC методов и лимиты запросов',
       allowMethods: 'Разрешённые методы (через запятую)',
       allowMethodsHint: 'Укажите * для всех методов',

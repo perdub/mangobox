@@ -232,7 +232,7 @@ export function SecurityTab({
 
         <form onSubmit={handleSaveConfig} className="mt-4 space-y-4">
           <div className="grid gap-3 sm:grid-cols-2">
-            <label className="flex items-center gap-2.5 rounded-xl border border-outline-variant/70 bg-surface-container/60 px-3.5 py-2.5 text-xs font-medium text-on-surface">
+            <label className="flex items-center gap-2.5 rounded-none border border-outline-variant/70 bg-surface-container/60 px-3.5 py-2.5 text-xs font-medium text-on-surface">
               <input
                 type="checkbox"
                 checked={alertsEnabled}
@@ -241,7 +241,7 @@ export function SecurityTab({
               />
               <span>{t.security.alertsEnabled}</span>
             </label>
-            <label className="flex items-center gap-2.5 rounded-xl border border-outline-variant/70 bg-surface-container/60 px-3.5 py-2.5 text-xs font-medium text-on-surface">
+            <label className="flex items-center gap-2.5 rounded-none border border-outline-variant/70 bg-surface-container/60 px-3.5 py-2.5 text-xs font-medium text-on-surface">
               <input
                 type="checkbox"
                 checked={dailyReportEnabled}
@@ -422,7 +422,7 @@ export function SecurityTab({
                     <td className="py-2.5 text-right font-mono tabular-nums">
                       <span className="font-semibold text-on-surface">{h.request_count}</span>
                       {h.blocked_count > 0 && (
-                        <span className="ml-2 rounded-full bg-error-container px-2 py-0.5 text-[10px] font-semibold text-on-error-container">
+                        <span className="ml-2 rounded-none bg-error-container px-2 py-0.5 text-[10px] font-semibold text-on-error-container">
                           {t.security.blockedBadge(h.blocked_count)}
                         </span>
                       )}
@@ -450,7 +450,7 @@ export function SecurityTab({
                 summary.top_bots.map((b, idx) => (
                   <div
                     key={`${b.bot_id ?? 'x'}-${idx}`}
-                    className="flex items-center justify-between gap-2 rounded-xl bg-surface-container/60 px-3 py-2"
+                    className="flex items-center justify-between gap-2 rounded-none bg-surface-container/60 px-3 py-2"
                   >
                     <div className="min-w-0">
                       <div className="font-medium text-on-surface truncate">{b.bot_name}</div>
@@ -486,7 +486,7 @@ export function SecurityTab({
                 summary.top_tokens.map((tk, idx) => (
                   <div
                     key={`${tk.virtual_token_id ?? 'x'}-${idx}`}
-                    className="flex items-center justify-between gap-2 rounded-xl bg-surface-container/60 px-3 py-2"
+                    className="flex items-center justify-between gap-2 rounded-none bg-surface-container/60 px-3 py-2"
                   >
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5">
@@ -529,7 +529,7 @@ export function SecurityTab({
                 summary.top_destinations.map((d, idx) => (
                   <div
                     key={`${d.method}-${d.target}-${idx}`}
-                    className="flex items-center justify-between gap-2 rounded-xl bg-surface-container/60 px-3 py-2"
+                    className="flex items-center justify-between gap-2 rounded-none bg-surface-container/60 px-3 py-2"
                   >
                     <div className="min-w-0">
                       <div className="font-mono font-medium text-on-surface truncate">

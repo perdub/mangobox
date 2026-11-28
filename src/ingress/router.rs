@@ -1032,6 +1032,7 @@ mod tests {
             id,
             bot_id,
             name: format!("tok-{id}"),
+            comment: String::new(),
             token_hash: format!("hash-{id}"),
             token_prefix: format!("pref-{id}"),
             allow_methods: vec!["*".to_string()],

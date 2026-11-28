@@ -245,7 +245,7 @@ export function BotsTab({
 
                     <div className="flex flex-wrap items-center gap-2 text-xs">
                       <span className="text-on-surface-variant">{t.bots.webhookIngressUrl}</span>
-                      <code className="rounded border border-outline-variant/70 bg-surface-container px-2 py-0.5 font-mono text-[11px] text-on-surface">
+                      <code className="rounded-none border border-outline-variant/70 bg-surface-container px-2 py-0.5 font-mono text-[11px] text-on-surface">
                         {bot.webhook_url}
                       </code>
                       <CopyButton value={bot.webhook_url} label={t.common.copy} />
@@ -355,12 +355,12 @@ export function BotsTab({
             </Select>
           </Field>
 
-          <label className="flex items-start gap-2.5 rounded-lg border border-outline-variant/70 bg-surface-container p-3 text-xs text-on-surface cursor-pointer">
+          <label className="flex items-start gap-2.5 rounded-none border border-outline-variant/70 bg-surface-container p-3 text-xs text-on-surface cursor-pointer">
             <input
               type="checkbox"
               checked={logoutCloud}
               onChange={(e) => setLogoutCloud(e.target.checked)}
-              className="mt-0.5 rounded border-outline-variant/70 bg-surface-low accent-[#F59E0B]"
+              className="mt-0.5 rounded-none border-outline-variant/70 bg-surface-low accent-[#F59E0B]"
             />
             <span>
               <strong className="text-on-surface">{t.bots.logoutCloudTitleCheck}</strong>

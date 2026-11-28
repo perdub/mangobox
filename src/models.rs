@@ -92,6 +92,8 @@ pub struct VirtualTokenRecord {
     pub id: i64,
     pub bot_id: i64,
     pub name: String,
+    #[serde(default)]
+    pub comment: String,
     pub token_hash: String,
     pub token_prefix: String,
     pub allow_methods: Vec<String>,
@@ -238,6 +240,7 @@ pub struct UpdateBotPatch {
 pub struct CreateTokenInput {
     pub bot_id: i64,
     pub name: String,
+    pub comment: String,
     pub allow_methods: Vec<String>,
     pub deny_methods: Vec<String>,
     pub allowed_chat_ids: Vec<i64>,
@@ -261,6 +264,7 @@ pub struct CreateTokenInput {
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct UpdateTokenPatch {
     pub name: Option<String>,
+    pub comment: Option<String>,
     pub allow_methods: Option<Vec<String>>,
     pub deny_methods: Option<Vec<String>>,
     pub allowed_chat_ids: Option<Vec<i64>>,
@@ -389,6 +393,8 @@ pub struct TokenPublicDto {
     pub id: i64,
     pub bot_id: i64,
     pub name: String,
+    #[serde(default)]
+    pub comment: String,
     pub token_prefix: String,
     pub allow_methods: Vec<String>,
     pub deny_methods: Vec<String>,
@@ -428,6 +434,7 @@ impl TokenPublicDto {
             id: rec.id,
             bot_id: rec.bot_id,
             name: rec.name.clone(),
+            comment: rec.comment.clone(),
             token_prefix: rec.token_prefix.clone(),
             allow_methods: rec.allow_methods.clone(),
             deny_methods: rec.deny_methods.clone(),
@@ -493,6 +500,8 @@ pub struct UpdateBotRequest {
 pub struct CreateTokenRequest {
     pub bot_id: i64,
     pub name: String,
+    #[serde(default)]
+    pub comment: String,
     pub allow_methods: Option<Vec<String>>,
     pub deny_methods: Option<Vec<String>>,
     #[serde(default)]

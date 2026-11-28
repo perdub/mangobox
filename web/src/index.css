@@ -5,54 +5,54 @@
 :root,
 [data-theme='light'] {
   color-scheme: light;
-  --md-surface: 248 249 252;
+  --md-surface: 236 239 244;
   --md-surface-low: 255 255 255;
-  --md-surface-container: 240 244 249;
-  --md-surface-high: 233 238 246;
-  --md-on-surface: 31 31 31;
-  --md-on-surface-variant: 68 71 70;
-  --md-outline: 116 119 117;
-  --md-outline-variant: 196 199 197;
-  --md-primary: 11 87 208;
+  --md-surface-container: 229 233 240;
+  --md-surface-high: 216 222 233;
+  --md-on-surface: 46 52 64;
+  --md-on-surface-variant: 76 86 106;
+  --md-outline: 97 110 136;
+  --md-outline-variant: 203 211 224;
+  --md-primary: 43 91 132;
   --md-on-primary: 255 255 255;
-  --md-primary-container: 211 227 253;
-  --md-on-primary-container: 4 30 73;
-  --md-success-container: 196 238 208;
-  --md-on-success-container: 20 108 46;
-  --md-warning-container: 254 240 138;
-  --md-on-warning-container: 133 77 14;
-  --md-error: 179 38 30;
+  --md-primary-container: 220 232 245;
+  --md-on-primary-container: 28 60 89;
+  --md-success-container: 216 234 217;
+  --md-on-success-container: 30 86 41;
+  --md-warning-container: 244 229 194;
+  --md-on-warning-container: 115 74 8;
+  --md-error: 166 50 62;
   --md-on-error: 255 255 255;
-  --md-error-container: 249 222 220;
-  --md-on-error-container: 179 38 30;
-  --md-code-bg: 238 242 248;
-  --md-code-fg: 31 31 31;
+  --md-error-container: 245 218 223;
+  --md-on-error-container: 140 35 46;
+  --md-code-bg: 229 233 240;
+  --md-code-fg: 46 52 64;
 }
 
 [data-theme='dark'] {
   color-scheme: dark;
-  --md-surface: 17 19 24;
-  --md-surface-low: 25 28 34;
-  --md-surface-container: 31 34 41;
-  --md-surface-high: 40 43 51;
-  --md-on-surface: 227 226 230;
-  --md-on-surface-variant: 196 198 208;
-  --md-outline: 142 145 153;
-  --md-outline-variant: 68 71 79;
-  --md-primary: 168 199 250;
-  --md-on-primary: 6 46 111;
-  --md-primary-container: 8 66 160;
-  --md-on-primary-container: 211 227 253;
-  --md-success-container: 15 82 35;
-  --md-on-success-container: 109 213 140;
-  --md-warning-container: 66 32 6;
-  --md-on-warning-container: 253 224 71;
-  --md-error: 242 184 181;
-  --md-on-error: 105 0 5;
-  --md-error-container: 140 29 24;
-  --md-on-error-container: 242 184 181;
-  --md-code-bg: 25 28 34;
-  --md-code-fg: 227 226 230;
+  --md-surface: 30 34 42;
+  --md-surface-low: 37 42 52;
+  --md-surface-container: 46 52 64;
+  --md-surface-high: 59 66 82;
+  --md-on-surface: 236 239 244;
+  --md-on-surface-variant: 184 194 212;
+  --md-outline: 123 136 161;
+  --md-outline-variant: 59 66 82;
+  --md-primary: 136 192 208;
+  --md-on-primary: 19 32 42;
+  --md-primary-container: 44 67 89;
+  --md-on-primary-container: 216 238 245;
+  --md-success-container: 33 61 41;
+  --md-on-success-container: 163 190 140;
+  --md-warning-container: 64 50 25;
+  --md-on-warning-container: 235 203 139;
+  --md-error: 224 108 117;
+  --md-on-error: 42 14 18;
+  --md-error-container: 77 34 41;
+  --md-on-error-container: 242 162 170;
+  --md-code-bg: 25 29 36;
+  --md-code-fg: 236 239 244;
 }
 
 @layer base {
@@ -101,7 +101,7 @@
 
   ::-webkit-scrollbar-thumb {
     background: rgb(var(--md-outline-variant));
-    border-radius: 9999px;
+    border-radius: 0;
   }
 
   ::-webkit-scrollbar-thumb:hover {

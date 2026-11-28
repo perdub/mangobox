@@ -245,6 +245,7 @@ impl TestHarness {
             .create_virtual_token(CreateTokenInput {
                 bot_id,
                 name: name.to_string(),
+                comment: String::new(),
                 allow_methods: vec!["*".to_string()],
                 deny_methods: vec!["logOut".to_string(), "close".to_string()],
                 allowed_chat_ids: vec![],
@@ -850,6 +851,7 @@ async fn test_security_path_traversal_symlink_escape_redaction_and_acls() {
         .create_virtual_token(CreateTokenInput {
             bot_id: bot1.id,
             name: "no-download".to_string(),
+            comment: String::new(),
             allow_methods: vec!["*".to_string()],
             deny_methods: vec![],
             allowed_chat_ids: vec![],
@@ -898,6 +900,7 @@ async fn test_security_path_traversal_symlink_escape_redaction_and_acls() {
         .create_virtual_token(CreateTokenInput {
             bot_id: bot1.id,
             name: "acl-token".to_string(),
+            comment: String::new(),
             allow_methods: vec!["send*".to_string(), "getMe".to_string()],
             deny_methods: vec!["sendDice".to_string()],
             allowed_chat_ids: vec![1001, -2002],
@@ -1056,6 +1059,7 @@ async fn test_rate_limiting_429_telegram_json() {
         .create_virtual_token(CreateTokenInput {
             bot_id: bot.id,
             name: "rate-limited".to_string(),
+            comment: String::new(),
             allow_methods: vec!["*".to_string()],
             deny_methods: vec![],
             allowed_chat_ids: vec![],
@@ -1138,6 +1142,7 @@ async fn test_update_router_webhook_ingress_filters_retry_balancing_polling_and_
         .create_virtual_token(CreateTokenInput {
             bot_id: bot.id,
             name: "payments-wh".to_string(),
+            comment: String::new(),
             allow_methods: vec!["*".to_string()],
             deny_methods: vec![],
             allowed_chat_ids: vec![],
@@ -1165,6 +1170,7 @@ async fn test_update_router_webhook_ingress_filters_retry_balancing_polling_and_
         .create_virtual_token(CreateTokenInput {
             bot_id: bot.id,
             name: "vip-chat-wh".to_string(),
+            comment: String::new(),
             allow_methods: vec!["*".to_string()],
             deny_methods: vec![],
             allowed_chat_ids: vec![],
@@ -1276,6 +1282,7 @@ async fn test_update_router_webhook_ingress_filters_retry_balancing_polling_and_
         .create_virtual_token(CreateTokenInput {
             bot_id: bot.id,
             name: "rr-1".to_string(),
+            comment: String::new(),
             allow_methods: vec!["*".to_string()],
             deny_methods: vec![],
             allowed_chat_ids: vec![],
@@ -1303,6 +1310,7 @@ async fn test_update_router_webhook_ingress_filters_retry_balancing_polling_and_
         .create_virtual_token(CreateTokenInput {
             bot_id: bot.id,
             name: "rr-2".to_string(),
+            comment: String::new(),
             allow_methods: vec!["*".to_string()],
             deny_methods: vec![],
             allowed_chat_ids: vec![],
@@ -1330,6 +1338,7 @@ async fn test_update_router_webhook_ingress_filters_retry_balancing_polling_and_
         .create_virtual_token(CreateTokenInput {
             bot_id: bot.id,
             name: "st-1".to_string(),
+            comment: String::new(),
             allow_methods: vec!["*".to_string()],
             deny_methods: vec![],
             allowed_chat_ids: vec![],
@@ -1357,6 +1366,7 @@ async fn test_update_router_webhook_ingress_filters_retry_balancing_polling_and_
         .create_virtual_token(CreateTokenInput {
             bot_id: bot.id,
             name: "st-2".to_string(),
+            comment: String::new(),
             allow_methods: vec!["*".to_string()],
             deny_methods: vec![],
             allowed_chat_ids: vec![],
@@ -1567,6 +1577,7 @@ async fn test_update_router_webhook_ingress_filters_retry_balancing_polling_and_
         .create_virtual_token(CreateTokenInput {
             bot_id: bot.id,
             name: "replay-target".to_string(),
+            comment: String::new(),
             allow_methods: vec!["*".to_string()],
             deny_methods: vec![],
             allowed_chat_ids: vec![],
@@ -1919,6 +1930,7 @@ async fn test_payments_callback_preset_combined_filters_dispatch() {
         .create_virtual_token(CreateTokenInput {
             bot_id: bot.id,
             name: "payments-svc".to_string(),
+            comment: String::new(),
             allow_methods: vec!["*".to_string()],
             deny_methods: vec![],
             allowed_chat_ids: vec![],
@@ -2248,6 +2260,7 @@ async fn test_security_blacklist_auto_lockdown_ip_asn_hosts_and_pdf_report() {
         .json(&json!({
             "bot_id": bot.id,
             "name": "fw-token",
+            "comment": "Cloudflare worker key",
             "allow_methods": ["getMe", "sendMessage"],
             "allowed_ips": ["198.51.100.0/24"],
             "allowed_asns": [13335],
@@ -2258,6 +2271,7 @@ async fn test_security_blacklist_auto_lockdown_ip_asn_hosts_and_pdf_report() {
         .unwrap();
     assert_eq!(fw_tok_resp.status(), StatusCode::CREATED);
     let fw_json: Value = fw_tok_resp.json().await.unwrap();
+    assert_eq!(fw_json["token"]["comment"], "Cloudflare worker key");
     let fw_plain = fw_json["plain_token"].as_str().unwrap().to_string();
 
     // Disallowed IP via Cloudflare header -> 403

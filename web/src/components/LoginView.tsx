@@ -40,14 +40,14 @@ export function LoginView({ onSuccess }: { onSuccess: () => void }) {
 
       <div className="mx-auto w-full max-w-md my-auto py-8">
         <div className="mb-7 text-center">
-          <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-2xl bg-primary-container text-on-primary-container shadow-m3-1">
+          <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-none bg-primary-container text-on-primary-container shadow-m3-1">
             <ShieldCheck className="h-6 w-6" />
           </div>
           <div className="flex items-center justify-center gap-2">
             <h1 className="text-2xl font-semibold tracking-tight text-on-surface">
               MangoBox
             </h1>
-            <span className="rounded-full border border-primary/25 bg-primary-container px-2.5 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-on-primary-container">
+            <span className="rounded-none border border-primary/25 bg-primary-container px-2.5 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-on-primary-container">
               {t.login.adminBadge}
             </span>
           </div>
@@ -86,7 +86,7 @@ export function LoginView({ onSuccess }: { onSuccess: () => void }) {
             {error && (
               <div
                 role="alert"
-                className="rounded-xl border border-on-error-container/25 bg-error-container px-3.5 py-2.5 text-xs font-medium text-on-error-container"
+                className="rounded-none border border-on-error-container/25 bg-error-container px-3.5 py-2.5 text-xs font-medium text-on-error-container"
               >
                 {error}
               </div>

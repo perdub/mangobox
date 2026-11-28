@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
   AlertCircle,
+  Dices,
   Edit3,
   Filter,
   KeyRound,
@@ -26,6 +27,7 @@ import type {
   UpdateMode,
   UpdateTokenPatch,
 } from '../types';
+import { generateBocchiTokenName } from '../utils/bocchiNames';
 import { formatTimestamp, parseCsvInts, parseCsvStrings } from '../utils/format';
 import { TokenRevealModal } from './TokenRevealModal';
 import {
@@ -68,6 +70,7 @@ function updateModeTone(mode: UpdateMode): BadgeTone {
 interface TokenFormState {
   bot_id: number | '';
   name: string;
+  comment: string;
   allow_methods: string;
   deny_methods: string;
   allowed_chat_ids: string;
@@ -94,7 +97,8 @@ interface TokenFormState {
 function fromPreset(preset: TokenPresetConfig, botId: number | ''): TokenFormState {
   return {
     bot_id: botId,
-    name: preset.suggestedName,
+    name: generateBocchiTokenName(),
+    comment: '',
     allow_methods: preset.allow_methods.join(', '),
     deny_methods: preset.deny_methods.join(', '),
     allowed_chat_ids: preset.allowed_chat_ids.join(', '),
@@ -123,6 +127,7 @@ function fromToken(tk: TokenPublicDto): TokenFormState {
   return {
     bot_id: tk.bot_id,
     name: tk.name,
+    comment: tk.comment ?? '',
     allow_methods: tk.allow_methods.join(', '),
     deny_methods: tk.deny_methods.join(', '),
     allowed_chat_ids: tk.allowed_chat_ids.join(', '),
@@ -239,6 +244,7 @@ export function TokensTab({
           `#${tk.id}`,
           String(tk.id),
           tk.name,
+          tk.comment ?? '',
           tk.token_prefix,
           tk.routing_group,
           tk.virtual_webhook_url,
@@ -303,6 +309,7 @@ export function TokensTab({
       const dto = await api.createToken({
         bot_id: Number(form.bot_id),
         name: form.name.trim(),
+        comment: form.comment.trim(),
         allow_methods: parseCsvStrings(form.allow_methods),
         deny_methods: parseCsvStrings(form.deny_methods),
         allowed_chat_ids: parseCsvInts(form.allowed_chat_ids),
@@ -339,6 +346,7 @@ export function TokensTab({
     try {
       const patch: UpdateTokenPatch = {
         name: form.name.trim(),
+        comment: form.comment.trim(),
         allow_methods: parseCsvStrings(form.allow_methods),
         deny_methods: parseCsvStrings(form.deny_methods),
         allowed_chat_ids: parseCsvInts(form.allowed_chat_ids),
@@ -458,7 +466,7 @@ export function TokensTab({
                 type="button"
                 onClick={() => setSearchQuery('')}
                 aria-label={t.tokens.clearSearchAria}
-                className="absolute right-2 top-1/2 -translate-y-1/2 rounded-full p-1 text-on-surface-variant hover:bg-surface-high hover:text-on-surface"
+                className="absolute right-2 top-1/2 -translate-y-1/2 rounded-none p-1 text-on-surface-variant hover:bg-surface-high hover:text-on-surface"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -482,7 +490,7 @@ export function TokensTab({
                   type="button"
                   onClick={() => setStatusFilter(chip.id)}
                   aria-pressed={active}
-                  className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition ${
+                  className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-none border px-3 py-1 text-xs font-medium transition ${
                     active
                       ? 'border-primary bg-primary-container text-on-primary-container font-semibold'
                       : 'border-outline-variant bg-surface-container text-on-surface-variant hover:bg-surface-high hover:text-on-surface'
@@ -490,7 +498,7 @@ export function TokensTab({
                 >
                   <span>{chip.label}</span>
                   <span
-                    className={`rounded-full px-1.5 py-0.2 text-[10px] font-mono tabular-nums ${
+                    className={`rounded-none px-1.5 py-0.2 text-[10px] font-mono tabular-nums ${
                       active ? 'bg-surface-low/80 text-on-primary-container' : 'bg-surface-low text-on-surface-variant'
                     }`}
                   >
@@ -564,7 +572,7 @@ export function TokensTab({
               </Button>
             )}
             <div
-              className="inline-flex rounded-full border border-outline-variant bg-surface-container p-0.5"
+              className="inline-flex rounded-none border border-outline-variant bg-surface-container p-0.5"
               role="group"
               aria-label="View mode"
             >
@@ -573,7 +581,7 @@ export function TokensTab({
                 onClick={() => setViewMode('cards')}
                 aria-pressed={viewMode === 'cards'}
                 title={t.tokens.viewCards}
-                className={`inline-flex min-h-[32px] items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium transition ${
+                className={`inline-flex min-h-[32px] items-center gap-1 rounded-none px-2.5 py-1 text-xs font-medium transition ${
                   viewMode === 'cards'
                     ? 'bg-primary-container text-on-primary-container font-semibold'
                     : 'text-on-surface-variant hover:text-on-surface'
@@ -587,7 +595,7 @@ export function TokensTab({
                 onClick={() => setViewMode('table')}
                 aria-pressed={viewMode === 'table'}
                 title={t.tokens.viewTable}
-                className={`inline-flex min-h-[32px] items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium transition ${
+                className={`inline-flex min-h-[32px] items-center gap-1 rounded-none px-2.5 py-1 text-xs font-medium transition ${
                   viewMode === 'table'
                     ? 'bg-primary-container text-on-primary-container font-semibold'
                     : 'text-on-surface-variant hover:text-on-surface'
@@ -658,11 +666,16 @@ export function TokensTab({
                           </Badge>
                         </div>
                         <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px]">
-                          <code className="rounded bg-surface-container px-1.5 py-0.5 font-mono text-on-surface">
+                          <code className="rounded-none bg-surface-container px-1.5 py-0.5 font-mono text-on-surface">
                             {tk.token_prefix}
                           </code>
                           {bot && <span className="text-primary font-medium">{bot.name}</span>}
                         </div>
+                        {tk.comment && (
+                          <div className="mt-1 max-w-[260px] text-[11px] text-on-surface-variant line-clamp-2">
+                            {tk.comment}
+                          </div>
+                        )}
                       </td>
                       <td className="px-4 py-3 align-top space-y-1">
                         <div className="font-mono text-[11px] text-on-surface">
@@ -765,7 +778,7 @@ export function TokensTab({
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2 text-xs text-on-surface-variant">
-                      <code className="rounded-md border border-outline-variant/70 bg-surface-container px-2 py-0.5 font-mono text-[11px] text-on-surface">
+                      <code className="rounded-none border border-outline-variant/70 bg-surface-container px-2 py-0.5 font-mono text-[11px] text-on-surface">
                         {tk.token_prefix}
                       </code>
                       <CopyButton value={tk.token_prefix} size="sm" />
@@ -777,6 +790,9 @@ export function TokensTab({
                         </span>
                       )}
                     </div>
+                    {tk.comment && (
+                      <p className="text-xs text-on-surface-variant">{tk.comment}</p>
+                    )}
                   </div>
 
                   <div className="flex flex-wrap items-center gap-1.5 shrink-0">
@@ -810,10 +826,10 @@ export function TokensTab({
 
                 {/* Metadata Telemetry Strip */}
                 <div className="mt-3.5 flex flex-wrap items-center gap-2 text-xs">
-                  <span className="rounded-lg bg-surface-container px-2.5 py-1 font-mono text-[11px] text-on-surface tabular-nums">
+                  <span className="rounded-none bg-surface-container px-2.5 py-1 font-mono text-[11px] text-on-surface tabular-nums">
                     {t.tokens.rateStats(tk.rate_limit_rps, tk.rate_limit_burst)}
                   </span>
-                  <span className="rounded-lg bg-surface-container px-2.5 py-1 text-[11px] text-on-surface-variant">
+                  <span className="rounded-none bg-surface-container px-2.5 py-1 text-[11px] text-on-surface-variant">
                     {t.tokens.filesLabel}{' '}
                     <strong className={tk.allow_file_download ? 'text-on-success-container' : 'text-on-surface'}>
                       {tk.allow_file_download ? t.common.yes : t.common.no}
@@ -842,7 +858,7 @@ export function TokensTab({
 
                 {/* Two-Column Tonal Rules Details */}
                 <div className="mt-3.5 grid grid-cols-1 gap-3 md:grid-cols-2 text-xs">
-                  <div className="rounded-xl bg-surface-container/70 p-3 space-y-1.5">
+                  <div className="rounded-none bg-surface-container/70 p-3 space-y-1.5">
                     <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-on-surface-variant">
                       <Shield className="h-3.5 w-3.5 text-on-success-container" />
                       <span>{t.tokens.rbacTitle}</span>
@@ -885,7 +901,7 @@ export function TokensTab({
                     )}
                   </div>
 
-                  <div className="rounded-xl bg-surface-container/70 p-3 space-y-1.5">
+                  <div className="rounded-none bg-surface-container/70 p-3 space-y-1.5">
                     <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-on-surface-variant">
                       <Webhook className="h-3.5 w-3.5 text-primary" />
                       <span>{t.tokens.deliveryTitle}</span>
@@ -956,7 +972,7 @@ export function TokensTab({
                 </div>
 
                 {tk.last_webhook_error && (
-                  <div className="mt-3 flex items-start gap-2 rounded-xl border border-on-error-container/25 bg-error-container px-3.5 py-2.5 text-xs text-on-error-container">
+                  <div className="mt-3 flex items-start gap-2 rounded-none border border-on-error-container/25 bg-error-container px-3.5 py-2.5 text-xs text-on-error-container">
                     <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
                     <div className="min-w-0">
                       <span className="font-semibold">{t.tokens.webhookError}</span>{' '}
@@ -997,7 +1013,7 @@ export function TokensTab({
                     key={p.key}
                     type="button"
                     onClick={() => applyPreset(p.key)}
-                    className={`rounded-xl border p-2.5 text-left transition-colors ${
+                    className={`rounded-none border p-2.5 text-left transition-colors ${
                       selected
                         ? 'border-primary bg-primary-container text-on-primary-container'
                         : 'border-outline-variant/70 bg-surface-container hover:border-primary'
@@ -1014,7 +1030,7 @@ export function TokensTab({
               })}
             </div>
             {activePreset?.hint && (
-              <div className="rounded-xl border border-primary/25 bg-primary-container px-3 py-2 text-xs text-on-primary-container">
+              <div className="rounded-none border border-primary/25 bg-primary-container px-3 py-2 text-xs text-on-primary-container">
                 {activePreset.hint}
               </div>
             )}
@@ -1149,17 +1165,38 @@ function TokenFormFields({
         </Field>
 
         <Field label={t.tokens.form.tokenName}>
-          <Input
-            value={form.name}
-            onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
-            placeholder="worker-replica-1"
-            required
-          />
+          <div className="flex gap-1.5">
+            <Input
+              value={form.name}
+              onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
+              placeholder="glowing-nijika"
+              required
+            />
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={() => setForm((f) => ({ ...f, name: generateBocchiTokenName() }))}
+              title={t.tokens.form.randomizeName}
+              aria-label={t.tokens.form.randomizeName}
+              className="shrink-0 px-3"
+            >
+              <Dices className="h-4 w-4 text-primary" />
+            </Button>
+          </div>
         </Field>
       </div>
 
+      <Field label={t.tokens.form.tokenComment}>
+        <Input
+          value={form.comment}
+          onChange={(e) => setForm((f) => ({ ...f, comment: e.target.value }))}
+          placeholder={t.tokens.form.tokenCommentPlaceholder}
+          maxLength={280}
+        />
+      </Field>
+
       {/* RBAC & Rate Limit */}
-      <div className="rounded-lg border border-outline-variant/70 bg-surface-container/60 p-3.5 space-y-3">
+      <div className="rounded-none border border-outline-variant/70 bg-surface-container/60 p-3.5 space-y-3">
         <div className="text-xs font-semibold uppercase tracking-wider text-on-success-container">
           {t.tokens.form.rbacSection}
         </div>
@@ -1272,7 +1309,7 @@ function TokenFormFields({
               />
             </Field>
           </div>
-          <label className="flex items-start gap-2.5 rounded-xl border border-outline-variant/70 bg-surface-container/60 p-3 text-xs text-on-surface cursor-pointer">
+          <label className="flex items-start gap-2.5 rounded-none border border-outline-variant/70 bg-surface-container/60 p-3 text-xs text-on-surface cursor-pointer">
             <input
               type="checkbox"
               checked={form.auto_block_on_blacklist}
@@ -1292,7 +1329,7 @@ function TokenFormFields({
       </div>
 
       {/* Routing & Filters */}
-      <div className="rounded-lg border border-outline-variant/70 bg-surface-container/60 p-3.5 space-y-3">
+      <div className="rounded-none border border-outline-variant/70 bg-surface-container/60 p-3.5 space-y-3">
         <div className="flex items-center justify-between">
           <span className="text-xs font-semibold uppercase tracking-wider text-primary">
             {t.tokens.form.routingSection}
@@ -1412,7 +1449,7 @@ function TokenFormFields({
 
       {/* Virtual Webhook (Edit only) */}
       {isEdit && (
-        <div className="rounded-lg border border-outline-variant/70 bg-surface-container/60 p-3.5 space-y-3">
+        <div className="rounded-none border border-outline-variant/70 bg-surface-container/60 p-3.5 space-y-3">
           <div className="text-xs font-semibold uppercase tracking-wider text-primary">
             {t.tokens.form.webhookSection}
           </div>

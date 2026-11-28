@@ -180,7 +180,7 @@ export function UpdatesTab({
                     <button
                       type="button"
                       onClick={() => toggleExpand(u.update_id)}
-                      className="rounded p-1 text-on-surface-variant hover:bg-surface-container hover:text-on-surface"
+                      className="rounded-none p-1 text-on-surface-variant hover:bg-surface-container hover:text-on-surface"
                       aria-label={t.updates.toggleJsonAria}
                     >
                       {expanded ? (

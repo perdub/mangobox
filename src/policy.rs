@@ -364,6 +364,7 @@ mod tests {
             id: 1,
             bot_id: 10,
             name: "test".to_string(),
+            comment: String::new(),
             token_hash: "hash".to_string(),
             token_prefix: "vtok_abc".to_string(),
             allow_methods: vec!["send*".to_string(), "getMe".to_string()],

@@ -157,7 +157,7 @@ export function DashboardTab({
               {totalReqs > 0 ? `${allowedPct.toFixed(1)}% OK` : '0 req'}
             </span>
           </div>
-          <div className="flex h-2 w-full overflow-hidden rounded-full bg-surface-container">
+          <div className="flex h-2 w-full overflow-hidden rounded-none bg-surface-container">
             <div
               className="bg-primary transition-all duration-300"
               style={{ width: `${Math.max(0, Math.min(100, allowedPct))}%` }}
@@ -190,19 +190,19 @@ export function DashboardTab({
             {t.dashboard.endpointDescAfter}
           </p>
 
-          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-outline-variant bg-surface-container px-3.5 py-2.5">
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-none border border-outline-variant bg-surface-container px-3.5 py-2.5">
             <code className="text-xs font-mono text-on-surface break-all">{baseUrl}</code>
             <CopyButton value={baseUrl} />
           </div>
 
           <div className="mt-4 grid gap-3 sm:grid-cols-2 text-xs">
-            <div className="rounded-xl border border-outline-variant/60 bg-surface-container/60 p-3">
+            <div className="rounded-none border border-outline-variant/60 bg-surface-container/60 p-3">
               <div className="text-on-surface-variant font-medium">{t.dashboard.botApiPath}</div>
               <code className="mt-1 block font-mono text-on-surface break-all">
                 {baseUrl}/bot{'<VTOKEN>'}/getMe
               </code>
             </div>
-            <div className="rounded-xl border border-outline-variant/60 bg-surface-container/60 p-3">
+            <div className="rounded-none border border-outline-variant/60 bg-surface-container/60 p-3">
               <div className="text-on-surface-variant font-medium">
                 {t.dashboard.fileDownloadPath}
               </div>
@@ -235,19 +235,19 @@ export function DashboardTab({
           </div>
 
           <div className="mt-4 grid grid-cols-3 gap-2.5 text-xs">
-            <div className="rounded-xl border border-outline-variant/60 bg-surface-container p-3">
+            <div className="rounded-none border border-outline-variant/60 bg-surface-container p-3">
               <div className="text-on-surface-variant">{t.dashboard.pid}</div>
               <div className="mt-1 font-mono text-sm font-semibold text-on-surface">
                 {sup?.pid ?? '-'}
               </div>
             </div>
-            <div className="rounded-xl border border-outline-variant/60 bg-surface-container p-3">
+            <div className="rounded-none border border-outline-variant/60 bg-surface-container p-3">
               <div className="text-on-surface-variant">{t.dashboard.restarts}</div>
               <div className="mt-1 font-mono text-sm font-semibold text-on-surface">
                 {sup?.restarts ?? 0}
               </div>
             </div>
-            <div className="rounded-xl border border-outline-variant/60 bg-surface-container p-3">
+            <div className="rounded-none border border-outline-variant/60 bg-surface-container p-3">
               <div className="text-on-surface-variant">{t.dashboard.startedAt}</div>
               <div className="mt-1 font-mono text-xs font-medium text-on-surface truncate">
                 {formatTimestamp(sup?.started_at, lang)}
@@ -256,7 +256,7 @@ export function DashboardTab({
           </div>
 
           {sup?.last_error && (
-            <div className="mt-3 rounded-xl border border-on-error-container/25 bg-error-container px-3 py-2 text-xs text-on-error-container">
+            <div className="mt-3 rounded-none border border-on-error-container/25 bg-error-container px-3 py-2 text-xs text-on-error-container">
               {sup.last_error}
             </div>
           )}
@@ -276,7 +276,7 @@ export function DashboardTab({
               href={item.url}
               target="_blank"
               rel="noreferrer"
-              className="group rounded-xl border border-outline-variant/70 bg-surface-container/60 p-3.5 transition duration-150 hover:border-primary hover:bg-surface-high"
+              className="group rounded-none border border-outline-variant/70 bg-surface-container/60 p-3.5 transition duration-150 hover:border-primary hover:bg-surface-high"
             >
               <div className="flex items-center justify-between gap-2 text-xs font-semibold text-on-surface group-hover:text-primary">
                 <span>{item.title}</span>

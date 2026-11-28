@@ -636,6 +636,7 @@ async fn handle_create_token(
     let input = CreateTokenInput {
         bot_id: req.bot_id,
         name: req.name.trim().to_string(),
+        comment: req.comment.trim().to_string(),
         allow_methods: req
             .allow_methods
             .unwrap_or_else(|| cfg.default_allow_methods.clone()),

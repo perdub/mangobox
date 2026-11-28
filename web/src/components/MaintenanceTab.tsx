@@ -207,7 +207,7 @@ export function MaintenanceTab({
             </p>
 
             {cleanupResult && (
-              <div className="mt-3 rounded-xl border border-on-success-container/25 bg-success-container p-3 text-xs space-y-1">
+              <div className="mt-3 rounded-none border border-on-success-container/25 bg-success-container p-3 text-xs space-y-1">
                 <div className="font-semibold text-on-success-container">
                   {t.maintenance.cleanupComplete}
                 </div>
@@ -305,7 +305,7 @@ export function MaintenanceTab({
               href="/metrics"
               target="_blank"
               rel="noreferrer"
-              className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-outline-variant/70 bg-surface-container px-3.5 py-2 text-sm text-on-surface transition-colors hover:border-primary hover:bg-[#1E2436]"
+              className="inline-flex w-full items-center justify-center gap-1.5 rounded-none border border-outline-variant/70 bg-surface-container px-3.5 py-2 text-sm text-on-surface transition-colors hover:border-primary hover:bg-[#1E2436]"
             >
               <ExternalLink className="h-4 w-4 text-on-success-container" />
               {t.maintenance.openMetrics}
@@ -388,12 +388,12 @@ export function MaintenanceTab({
             </Field>
           </div>
 
-          <div className="rounded-lg border border-outline-variant/70 bg-surface-container px-3.5 py-2.5 text-xs text-on-surface-variant">
+          <div className="rounded-none border border-outline-variant/70 bg-surface-container px-3.5 py-2.5 text-xs text-on-surface-variant">
             {t.maintenance.tgBackup.hint}
           </div>
 
           {tgConfig && (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-outline-variant/70 bg-surface-container px-3.5 py-2.5 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-none border border-outline-variant/70 bg-surface-container px-3.5 py-2.5 text-xs">
               <div className="flex flex-wrap items-center gap-2 text-on-surface">
                 <span className="text-on-surface-variant">{t.maintenance.tgBackup.lastRunLabel}</span>
                 <span className="font-mono">
@@ -463,7 +463,7 @@ export function MaintenanceTab({
               href={doc.url}
               target="_blank"
               rel="noreferrer"
-              className="flex items-center justify-between gap-3 rounded-xl border border-outline-variant/70 bg-surface-container px-3.5 py-2.5 text-xs transition-colors hover:border-primary hover:bg-surface-high"
+              className="flex items-center justify-between gap-3 rounded-none border border-outline-variant/70 bg-surface-container px-3.5 py-2.5 text-xs transition-colors hover:border-primary hover:bg-surface-high"
             >
               <div className="min-w-0">
                 <div className="font-medium text-on-surface">{doc.title}</div>
