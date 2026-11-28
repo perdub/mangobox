@@ -1,0 +1,9 @@
+target/
+web/node_modules/
+web/dist/assets/
+web/tsconfig.tsbuildinfo
+.env
+*.db
+*.db-*
+*.sqlite*
+.master_key

@@ -1,0 +1,20 @@
+services:
+  mangobox:
+    build: .
+    ports:
+      - "8080:8080"
+    env_file: .env
+    volumes:
+      - mangobox_data:/data
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=256m
+      - /tmp/telegram-bot-api:rw,noexec,nosuid,uid=101,gid=101,size=512m
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+volumes:
+  mangobox_data:

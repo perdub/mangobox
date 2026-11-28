@@ -1,0 +1,391 @@
+use std::collections::HashMap;
+use std::num::NonZeroU32;
+use std::sync::Arc;
+
+use bytes::Bytes;
+use futures_util::stream;
+use governor::clock::{Clock, DefaultClock};
+use governor::state::{InMemoryState, NotKeyed};
+use governor::{Quota, RateLimiter};
+use tokio::sync::RwLock;
+
+use crate::models::VirtualTokenRecord;
+
+const MAX_STRUCTURED_BODY_BYTES: usize = 1_048_576;
+
+type DirectLimiter = RateLimiter<NotKeyed, InMemoryState, DefaultClock>;
+
+#[derive(Clone)]
+struct CachedLimiter {
+    rps: u32,
+    burst: u32,
+    limiter: Arc<DirectLimiter>,
+}
+
+/// Evaluates method ACLs, per-token rate limits, and chat_id restrictions.
+#[derive(Default)]
+pub struct PolicyEngine {
+    limiters: RwLock<HashMap<i64, CachedLimiter>>,
+}
+
+impl PolicyEngine {
+    /// Create a new empty policy engine.
+    pub fn new() -> Self {
+        Self {
+            limiters: RwLock::new(HashMap::new()),
+        }
+    }
+
+    /// Enforce per-token rate limit (`rate_limit_rps == 0` disables limiting).
+    /// Returns `Err(retry_after_secs)` with `retry_after_secs >= 1` when throttled.
+    pub async fn check_rate_limit(&self, token: &VirtualTokenRecord) -> Result<(), u64> {
+        if token.rate_limit_rps == 0 {
+            return Ok(());
+        }
+
+        let rps = token.rate_limit_rps;
+        let burst = token.rate_limit_burst.max(1);
+        let limiter = self.get_or_create_limiter(token.id, rps, burst).await;
+
+        match limiter.check() {
+            Ok(()) => Ok(()),
+            Err(not_until) => {
+                let wait = not_until.wait_time_from(DefaultClock::default().now());
+                Err(wait.as_secs().max(1))
+            }
+        }
+    }
+
+    async fn get_or_create_limiter(
+        &self,
+        token_id: i64,
+        rps: u32,
+        burst: u32,
+    ) -> Arc<DirectLimiter> {
+        {
+            let guard = self.limiters.read().await;
+            if let Some(entry) = guard.get(&token_id) {
+                if entry.rps == rps && entry.burst == burst {
+                    return Arc::clone(&entry.limiter);
+                }
+            }
+        }
+
+        let mut guard = self.limiters.write().await;
+        if let Some(entry) = guard.get(&token_id) {
+            if entry.rps == rps && entry.burst == burst {
+                return Arc::clone(&entry.limiter);
+            }
+        }
+
+        let rps_nz =
+            NonZeroU32::new(rps).expect("rate_limit_rps > 0 verified before limiter creation");
+        let burst_nz = NonZeroU32::new(burst.max(1)).expect("burst.max(1) >= 1");
+        let quota = Quota::per_second(rps_nz).allow_burst(burst_nz);
+        let limiter = Arc::new(RateLimiter::direct(quota));
+
+        guard.insert(
+            token_id,
+            CachedLimiter {
+                rps,
+                burst,
+                limiter: Arc::clone(&limiter),
+            },
+        );
+
+        limiter
+    }
+}
+
+/// Check whether `method` is permitted by `hard_deny_methods`, `token.deny_methods`,
+/// and `token.allow_methods` using case-insensitive glob matching.
+pub fn check_method_allowed(
+    hard_deny_methods: &[String],
+    token: &VirtualTokenRecord,
+    method: &str,
+) -> Result<(), String> {
+    let method_lower = method.trim().to_ascii_lowercase();
+    if method_lower.is_empty() {
+        return Err("Empty Bot API method".to_string());
+    }
+
+    if matches_any_glob(hard_deny_methods, &method_lower) {
+        return Err(format!(
+            "Method '{method}' is hard-denied by gateway policy"
+        ));
+    }
+
+    if matches_any_glob(&token.deny_methods, &method_lower) {
+        return Err(format!("Method '{method}' is denied for this token"));
+    }
+
+    if token.allow_methods.is_empty() || !matches_any_glob(&token.allow_methods, &method_lower) {
+        return Err(format!("Method '{method}' is not in token allow_methods"));
+    }
+
+    Ok(())
+}
+
+fn matches_any_glob(patterns: &[String], method_lower: &str) -> bool {
+    patterns.iter().any(|pat| {
+        let pat_lower = pat.trim().to_ascii_lowercase();
+        !pat_lower.is_empty() && glob_match::glob_match(&pat_lower, method_lower)
+    })
+}
+
+/// Extract numeric `chat_id` from query parameters or supported request body formats.
+pub async fn extract_chat_id(
+    query: Option<&str>,
+    content_type: Option<&str>,
+    body: &[u8],
+    max_multipart_bytes: usize,
+) -> Option<i64> {
+    if let Some(q) = query {
+        if let Some(id) = extract_chat_id_from_urlencoded(q.as_bytes()) {
+            return Some(id);
+        }
+    }
+
+    if body.is_empty() {
+        return None;
+    }
+
+    let ct = content_type?;
+    let mime = ct
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+
+    match mime.as_str() {
+        "application/json" => {
+            if body.len() > MAX_STRUCTURED_BODY_BYTES {
+                return None;
+            }
+            let val: serde_json::Value = serde_json::from_slice(body).ok()?;
+            parse_json_i64(val.get("chat_id")?)
+        }
+        "application/x-www-form-urlencoded" => {
+            if body.len() > MAX_STRUCTURED_BODY_BYTES {
+                return None;
+            }
+            extract_chat_id_from_urlencoded(body)
+        }
+        "multipart/form-data" => {
+            if body.len() > max_multipart_bytes {
+                return None;
+            }
+            let boundary = multer::parse_boundary(ct).ok()?;
+            let owned = Bytes::copy_from_slice(body);
+            let body_stream = stream::once(async move { Ok::<_, std::convert::Infallible>(owned) });
+            let mut multipart = multer::Multipart::new(body_stream, boundary);
+            while let Ok(Some(field)) = multipart.next_field().await {
+                if field.name() == Some("chat_id") {
+                    if let Ok(text) = field.text().await {
+                        if let Ok(id) = text.trim().parse::<i64>() {
+                            return Some(id);
+                        }
+                    }
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+fn extract_chat_id_from_urlencoded(bytes: &[u8]) -> Option<i64> {
+    for (k, v) in url::form_urlencoded::parse(bytes) {
+        if k == "chat_id" {
+            if let Ok(id) = v.trim().parse::<i64>() {
+                return Some(id);
+            }
+        }
+    }
+    None
+}
+
+fn parse_json_i64(val: &serde_json::Value) -> Option<i64> {
+    match val {
+        serde_json::Value::Number(n) => n.as_i64(),
+        serde_json::Value::String(s) => s.trim().parse::<i64>().ok(),
+        _ => None,
+    }
+}
+
+/// Check whether `chat_id` satisfies `token.allowed_chat_ids`.
+pub fn check_chat_id_allowed(
+    token: &VirtualTokenRecord,
+    chat_id: Option<i64>,
+) -> Result<(), String> {
+    if token.allowed_chat_ids.is_empty() {
+        return Ok(());
+    }
+
+    match chat_id {
+        Some(id) if token.allowed_chat_ids.contains(&id) => Ok(()),
+        Some(id) => Err(format!("chat_id {id} is not in token allowed_chat_ids")),
+        None => Err("chat_id is required when token restricts allowed_chat_ids".to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::UpdateMode;
+
+    fn sample_token() -> VirtualTokenRecord {
+        VirtualTokenRecord {
+            id: 1,
+            bot_id: 10,
+            name: "test".to_string(),
+            token_hash: "hash".to_string(),
+            token_prefix: "vtok_abc".to_string(),
+            allow_methods: vec!["send*".to_string(), "getMe".to_string()],
+            deny_methods: vec!["sendDice".to_string()],
+            allowed_chat_ids: Vec::new(),
+            allow_file_download: true,
+            rate_limit_rps: 0,
+            rate_limit_burst: 1,
+            allow_updates: true,
+            update_mode: UpdateMode::Fanout,
+            routing_group: String::new(),
+            filter_update_types: Vec::new(),
+            filter_chat_ids: Vec::new(),
+            filter_user_ids: Vec::new(),
+            filter_command_prefixes: Vec::new(),
+            filter_callback_prefixes: Vec::new(),
+            virtual_webhook_url: String::new(),
+            virtual_webhook_secret: String::new(),
+            virtual_webhook_allowed_updates: Vec::new(),
+            last_webhook_error: String::new(),
+            last_webhook_error_at: None,
+            enabled: true,
+            last_used_at: None,
+            created_at: String::new(),
+            updated_at: String::new(),
+        }
+    }
+
+    #[test]
+    fn test_method_glob_and_hard_deny() {
+        let mut token = sample_token();
+        let hard_deny = vec!["logOut".to_string(), "close".to_string()];
+
+        assert!(check_method_allowed(&hard_deny, &token, "sendMessage").is_ok());
+        assert!(check_method_allowed(&hard_deny, &token, "GETME").is_ok());
+        assert!(check_method_allowed(&hard_deny, &token, "sendDice").is_err());
+        assert!(check_method_allowed(&hard_deny, &token, "deleteMessage").is_err());
+
+        // Hard deny must override even wildcard allow_methods
+        token.allow_methods = vec!["*".to_string()];
+        assert!(check_method_allowed(&hard_deny, &token, "logout").is_err());
+        assert!(check_method_allowed(&hard_deny, &token, "Close").is_err());
+        assert!(check_method_allowed(&hard_deny, &token, "deleteMessage").is_ok());
+
+        // Empty allow_methods denies everything
+        token.allow_methods.clear();
+        assert!(check_method_allowed(&hard_deny, &token, "getMe").is_err());
+    }
+
+    #[tokio::test]
+    async fn test_rate_limiting_and_config_reload() {
+        let engine = PolicyEngine::new();
+        let mut token = sample_token();
+
+        // Disabled rate limit allows arbitrary bursts
+        token.rate_limit_rps = 0;
+        for _ in 0..10 {
+            assert!(engine.check_rate_limit(&token).await.is_ok());
+        }
+
+        // Enable 1 rps with burst 2 -> 2 allowed, 3rd limited
+        token.rate_limit_rps = 1;
+        token.rate_limit_burst = 2;
+        assert!(engine.check_rate_limit(&token).await.is_ok());
+        assert!(engine.check_rate_limit(&token).await.is_ok());
+        let limited = engine.check_rate_limit(&token).await;
+        assert!(limited.is_err());
+        assert!(limited.unwrap_err() >= 1);
+
+        // Increasing burst recreates limiter and allows immediately
+        token.rate_limit_burst = 3;
+        assert!(engine.check_rate_limit(&token).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn test_extract_chat_id_all_sources() {
+        // 1. Query string
+        assert_eq!(
+            extract_chat_id(Some("text=hi&chat_id=-10012345"), None, b"", 1024).await,
+            Some(-10012345)
+        );
+
+        // 2. JSON (number and numeric string)
+        assert_eq!(
+            extract_chat_id(
+                None,
+                Some("application/json; charset=utf-8"),
+                br#"{"chat_id": 424242, "text": "hello"}"#,
+                1024
+            )
+            .await,
+            Some(424242)
+        );
+        assert_eq!(
+            extract_chat_id(
+                None,
+                Some("application/json"),
+                br#"{"chat_id": "-100999"}"#,
+                1024
+            )
+            .await,
+            Some(-100999)
+        );
+
+        // 3. Form urlencoded
+        assert_eq!(
+            extract_chat_id(
+                None,
+                Some("application/x-www-form-urlencoded"),
+                b"text=hello&chat_id=987654321",
+                1024
+            )
+            .await,
+            Some(987654321)
+        );
+
+        // 4. Multipart form-data
+        let boundary = "----MangoBoundary123";
+        let multipart_body = format!(
+            "--{b}\r\nContent-Disposition: form-data; name=\"caption\"\r\n\r\nhi\r\n\
+             --{b}\r\nContent-Disposition: form-data; name=\"chat_id\"\r\n\r\n-100777888\r\n\
+             --{b}--\r\n",
+            b = boundary
+        );
+        let ct = format!("multipart/form-data; boundary={boundary}");
+        assert_eq!(
+            extract_chat_id(None, Some(&ct), multipart_body.as_bytes(), 10_000).await,
+            Some(-100777888)
+        );
+
+        // Respects max_multipart_bytes limit
+        assert_eq!(
+            extract_chat_id(None, Some(&ct), multipart_body.as_bytes(), 10).await,
+            None
+        );
+    }
+
+    #[test]
+    fn test_check_chat_id_allowed() {
+        let mut token = sample_token();
+        assert!(check_chat_id_allowed(&token, None).is_ok());
+
+        token.allowed_chat_ids = vec![100, -200];
+        assert!(check_chat_id_allowed(&token, Some(100)).is_ok());
+        assert!(check_chat_id_allowed(&token, Some(-200)).is_ok());
+        assert!(check_chat_id_allowed(&token, Some(300)).is_err());
+        assert!(check_chat_id_allowed(&token, None).is_err());
+    }
+}

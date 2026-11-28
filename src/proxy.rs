@@ -1,0 +1,1115 @@
+use std::path::{Component, Path as StdPath, PathBuf};
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use std::time::Instant;
+
+use axum::body::{to_bytes, Body};
+use axum::extract::{DefaultBodyLimit, Path, Request, State};
+use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{any, get};
+use axum::Router;
+use bytes::Bytes;
+use futures_util::stream;
+use tower::ServiceExt;
+use tower_http::services::ServeFile;
+
+use crate::models::{
+    tg_error_response, AppState, BotRuntime, GetUpdatesParams, IngressMode, NewAuditLog, StoreApi,
+    VirtualTokenRecord,
+};
+use crate::policy::{self, PolicyEngine};
+
+const MAX_UPDATE_CONTROL_BODY_BYTES: usize = 1_048_576;
+
+#[derive(Clone)]
+struct ProxyState {
+    app: AppState,
+    policy: Arc<PolicyEngine>,
+}
+
+/// Build the Bot API proxy and local file download router.
+pub fn router(state: AppState) -> Router {
+    let proxy_state = ProxyState {
+        app: state,
+        policy: Arc::new(PolicyEngine::new()),
+    };
+
+    Router::new()
+        .route("/file/{bot_seg}/{*filepath}", get(handle_file_download))
+        .route("/{bot_seg}/{method}", any(handle_bot_api))
+        .layer(DefaultBodyLimit::disable())
+        .with_state(proxy_state)
+}
+
+async fn handle_bot_api(
+    State(state): State<ProxyState>,
+    Path((bot_seg, method)): Path<(String, String)>,
+    req: Request,
+) -> Response {
+    let started = Instant::now();
+    state
+        .app
+        .metrics
+        .requests_total
+        .fetch_add(1, Ordering::Relaxed);
+
+    let Some(vtoken) = bot_seg.strip_prefix("bot") else {
+        state
+            .app
+            .metrics
+            .requests_denied
+            .fetch_add(1, Ordering::Relaxed);
+        record_audit(
+            &state.app,
+            NewAuditLog {
+                bot_id: None,
+                virtual_token_id: None,
+                method,
+                status_code: StatusCode::NOT_FOUND.as_u16(),
+                decision: "denied".to_string(),
+                duration_ms: elapsed_ms(started),
+                detail: "Missing 'bot' prefix in path segment".to_string(),
+            },
+        );
+        return tg_error_response(StatusCode::NOT_FOUND, "Not Found", None);
+    };
+
+    if vtoken.is_empty() {
+        state
+            .app
+            .metrics
+            .requests_denied
+            .fetch_add(1, Ordering::Relaxed);
+        record_audit(
+            &state.app,
+            NewAuditLog {
+                bot_id: None,
+                virtual_token_id: None,
+                method,
+                status_code: StatusCode::UNAUTHORIZED.as_u16(),
+                decision: "denied".to_string(),
+                duration_ms: elapsed_ms(started),
+                detail: "Empty virtual token".to_string(),
+            },
+        );
+        return tg_error_response(StatusCode::UNAUTHORIZED, "Unauthorized", None);
+    }
+
+    let Some((token, bot)) = lookup_token_cloned(&state.app, vtoken).await else {
+        state
+            .app
+            .metrics
+            .requests_denied
+            .fetch_add(1, Ordering::Relaxed);
+        record_audit(
+            &state.app,
+            NewAuditLog {
+                bot_id: None,
+                virtual_token_id: None,
+                method,
+                status_code: StatusCode::UNAUTHORIZED.as_u16(),
+                decision: "denied".to_string(),
+                duration_ms: elapsed_ms(started),
+                detail: "Unknown virtual token".to_string(),
+            },
+        );
+        return tg_error_response(StatusCode::UNAUTHORIZED, "Unauthorized", None);
+    };
+
+    if !token.enabled || !bot.enabled {
+        state
+            .app
+            .metrics
+            .requests_denied
+            .fetch_add(1, Ordering::Relaxed);
+        record_audit(
+            &state.app,
+            NewAuditLog {
+                bot_id: Some(bot.id),
+                virtual_token_id: Some(token.id),
+                method,
+                status_code: StatusCode::FORBIDDEN.as_u16(),
+                decision: "denied".to_string(),
+                duration_ms: elapsed_ms(started),
+                detail: "Bot or virtual token is disabled".to_string(),
+            },
+        );
+        return tg_error_response(
+            StatusCode::FORBIDDEN,
+            "Forbidden: bot or virtual token is disabled",
+            None,
+        );
+    }
+
+    if let Err(reason) =
+        policy::check_method_allowed(&state.app.config.hard_deny_methods, &token, &method)
+    {
+        state
+            .app
+            .metrics
+            .requests_denied
+            .fetch_add(1, Ordering::Relaxed);
+        record_audit(
+            &state.app,
+            NewAuditLog {
+                bot_id: Some(bot.id),
+                virtual_token_id: Some(token.id),
+                method,
+                status_code: StatusCode::FORBIDDEN.as_u16(),
+                decision: "denied".to_string(),
+                duration_ms: elapsed_ms(started),
+                detail: reason.clone(),
+            },
+        );
+        return tg_error_response(StatusCode::FORBIDDEN, format!("Forbidden: {reason}"), None);
+    }
+
+    if let Err(retry_after) = state.policy.check_rate_limit(&token).await {
+        state
+            .app
+            .metrics
+            .requests_rate_limited
+            .fetch_add(1, Ordering::Relaxed);
+        record_audit(
+            &state.app,
+            NewAuditLog {
+                bot_id: Some(bot.id),
+                virtual_token_id: Some(token.id),
+                method,
+                status_code: StatusCode::TOO_MANY_REQUESTS.as_u16(),
+                decision: "rate_limited".to_string(),
+                duration_ms: elapsed_ms(started),
+                detail: format!("Rate limit exceeded; retry_after={retry_after}s"),
+            },
+        );
+        return tg_error_response(
+            StatusCode::TOO_MANY_REQUESTS,
+            format!("Too Many Requests: retry after {retry_after}"),
+            Some(retry_after),
+        );
+    }
+
+    let query = req.uri().query().map(ToOwned::to_owned);
+    let content_type = req
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(ToOwned::to_owned);
+    let http_method = req.method().clone();
+    let has_body_headers = req.headers().contains_key(header::CONTENT_LENGTH)
+        || req.headers().contains_key(header::TRANSFER_ENCODING);
+
+    let max_multipart_bytes = state
+        .app
+        .config
+        .chat_check_max_multipart_mb
+        .max(1)
+        .saturating_mul(1024 * 1024);
+
+    let mut buffered_body: Option<Bytes> = None;
+    let mut body_opt = Some(req.into_body());
+
+    if !token.allowed_chat_ids.is_empty() {
+        let req_body = body_opt.take().expect("body present");
+        let bytes = match to_bytes(req_body, max_multipart_bytes).await {
+            Ok(b) => b,
+            Err(_) => {
+                state
+                    .app
+                    .metrics
+                    .requests_denied
+                    .fetch_add(1, Ordering::Relaxed);
+                record_audit(
+                    &state.app,
+                    NewAuditLog {
+                        bot_id: Some(bot.id),
+                        virtual_token_id: Some(token.id),
+                        method,
+                        status_code: StatusCode::PAYLOAD_TOO_LARGE.as_u16(),
+                        decision: "denied".to_string(),
+                        duration_ms: elapsed_ms(started),
+                        detail: "Request body exceeds chat_id inspection limit".to_string(),
+                    },
+                );
+                return tg_error_response(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "Request Entity Too Large",
+                    None,
+                );
+            }
+        };
+
+        let chat_id = policy::extract_chat_id(
+            query.as_deref(),
+            content_type.as_deref(),
+            &bytes,
+            max_multipart_bytes,
+        )
+        .await;
+
+        if let Err(reason) = policy::check_chat_id_allowed(&token, chat_id) {
+            state
+                .app
+                .metrics
+                .requests_denied
+                .fetch_add(1, Ordering::Relaxed);
+            record_audit(
+                &state.app,
+                NewAuditLog {
+                    bot_id: Some(bot.id),
+                    virtual_token_id: Some(token.id),
+                    method,
+                    status_code: StatusCode::FORBIDDEN.as_u16(),
+                    decision: "denied".to_string(),
+                    duration_ms: elapsed_ms(started),
+                    detail: reason.clone(),
+                },
+            );
+            return tg_error_response(StatusCode::FORBIDDEN, format!("Forbidden: {reason}"), None);
+        }
+
+        buffered_body = Some(bytes);
+    }
+
+    let method_lower = method.to_ascii_lowercase();
+    if bot.ingress_mode != IngressMode::Passthrough
+        && matches!(
+            method_lower.as_str(),
+            "getupdates" | "setwebhook" | "deletewebhook" | "getwebhookinfo"
+        )
+    {
+        if !token.allow_updates {
+            state
+                .app
+                .metrics
+                .requests_denied
+                .fetch_add(1, Ordering::Relaxed);
+            record_audit(
+                &state.app,
+                NewAuditLog {
+                    bot_id: Some(bot.id),
+                    virtual_token_id: Some(token.id),
+                    method,
+                    status_code: StatusCode::FORBIDDEN.as_u16(),
+                    decision: "denied".to_string(),
+                    duration_ms: elapsed_ms(started),
+                    detail: "Virtual token is not permitted to receive updates".to_string(),
+                },
+            );
+            return tg_error_response(
+                StatusCode::FORBIDDEN,
+                "Forbidden: updates are not allowed for this token",
+                None,
+            );
+        }
+
+        let body_bytes = match buffered_body.take() {
+            Some(b) => b,
+            None => {
+                let req_body = body_opt.take().expect("body present");
+                match to_bytes(req_body, MAX_UPDATE_CONTROL_BODY_BYTES).await {
+                    Ok(b) => b,
+                    Err(_) => {
+                        state
+                            .app
+                            .metrics
+                            .requests_denied
+                            .fetch_add(1, Ordering::Relaxed);
+                        return tg_error_response(
+                            StatusCode::PAYLOAD_TOO_LARGE,
+                            "Request Entity Too Large",
+                            None,
+                        );
+                    }
+                }
+            }
+        };
+
+        let params_json =
+            parse_params_as_json(query.as_deref(), content_type.as_deref(), &body_bytes).await;
+
+        let resp = match method_lower.as_str() {
+            "setwebhook" => {
+                state
+                    .app
+                    .update_router
+                    .handle_set_webhook(&token, params_json)
+                    .await
+            }
+            "deletewebhook" => {
+                state
+                    .app
+                    .update_router
+                    .handle_delete_webhook(&token, params_json)
+                    .await
+            }
+            "getwebhookinfo" => {
+                state
+                    .app
+                    .update_router
+                    .handle_get_webhook_info(&token)
+                    .await
+            }
+            "getupdates" => {
+                let params = parse_get_updates_params(&params_json);
+                state
+                    .app
+                    .update_router
+                    .handle_get_updates(&token, params)
+                    .await
+            }
+            _ => unreachable!(),
+        };
+
+        state
+            .app
+            .metrics
+            .requests_allowed
+            .fetch_add(1, Ordering::Relaxed);
+        record_audit(
+            &state.app,
+            NewAuditLog {
+                bot_id: Some(bot.id),
+                virtual_token_id: Some(token.id),
+                method,
+                status_code: resp.status().as_u16(),
+                decision: "allowed".to_string(),
+                duration_ms: elapsed_ms(started),
+                detail: "Intercepted by update router".to_string(),
+            },
+        );
+        spawn_touch_last_used(Arc::clone(&state.app.store), token.id);
+        return resp;
+    }
+
+    // Forward to upstream Bot API server.
+    let upstream_url = match query.as_deref() {
+        Some(q) if !q.is_empty() => format!(
+            "{}/bot{}/{}?{}",
+            state.app.config.upstream_url.trim_end_matches('/'),
+            bot.real_token,
+            method,
+            q
+        ),
+        _ => format!(
+            "{}/bot{}/{}",
+            state.app.config.upstream_url.trim_end_matches('/'),
+            bot.real_token,
+            method
+        ),
+    };
+
+    let req_method = reqwest::Method::from_bytes(http_method.as_str().as_bytes())
+        .unwrap_or(reqwest::Method::POST);
+    let mut req_builder = state
+        .app
+        .http_client
+        .request(req_method.clone(), &upstream_url);
+
+    if let Some(ct) = content_type.as_deref() {
+        req_builder = req_builder.header(reqwest::header::CONTENT_TYPE, ct);
+    }
+
+    if let Some(bytes) = buffered_body {
+        if !bytes.is_empty() || (req_method != Method::GET && req_method != Method::HEAD) {
+            req_builder = req_builder.body(bytes);
+        }
+    } else if let Some(req_body) = body_opt {
+        if (req_method != Method::GET && req_method != Method::HEAD) || has_body_headers {
+            let stream = req_body.into_data_stream();
+            req_builder = req_builder.body(reqwest::Body::wrap_stream(stream));
+        }
+    }
+
+    let upstream_resp = match req_builder.send().await {
+        Ok(r) => r,
+        Err(err) => {
+            state
+                .app
+                .metrics
+                .upstream_errors
+                .fetch_add(1, Ordering::Relaxed);
+            let safe_err = redact_token(&err.to_string(), &bot.real_token);
+            record_audit(
+                &state.app,
+                NewAuditLog {
+                    bot_id: Some(bot.id),
+                    virtual_token_id: Some(token.id),
+                    method,
+                    status_code: StatusCode::BAD_GATEWAY.as_u16(),
+                    decision: "upstream_error".to_string(),
+                    duration_ms: elapsed_ms(started),
+                    detail: safe_err.clone(),
+                },
+            );
+            return tg_error_response(
+                StatusCode::BAD_GATEWAY,
+                format!("Bad Gateway: {safe_err}"),
+                None,
+            );
+        }
+    };
+
+    let status =
+        StatusCode::from_u16(upstream_resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+
+    if method.eq_ignore_ascii_case("getfile") && status == StatusCode::OK {
+        let bytes = match upstream_resp.bytes().await {
+            Ok(b) => b,
+            Err(err) => {
+                state
+                    .app
+                    .metrics
+                    .upstream_errors
+                    .fetch_add(1, Ordering::Relaxed);
+                let safe_err = redact_token(&err.to_string(), &bot.real_token);
+                record_audit(
+                    &state.app,
+                    NewAuditLog {
+                        bot_id: Some(bot.id),
+                        virtual_token_id: Some(token.id),
+                        method,
+                        status_code: StatusCode::BAD_GATEWAY.as_u16(),
+                        decision: "upstream_error".to_string(),
+                        duration_ms: elapsed_ms(started),
+                        detail: safe_err.clone(),
+                    },
+                );
+                return tg_error_response(
+                    StatusCode::BAD_GATEWAY,
+                    format!("Bad Gateway: {safe_err}"),
+                    None,
+                );
+            }
+        };
+
+        let rewritten = rewrite_get_file_json(&bytes, &bot.real_token);
+        state
+            .app
+            .metrics
+            .requests_allowed
+            .fetch_add(1, Ordering::Relaxed);
+        record_audit(
+            &state.app,
+            NewAuditLog {
+                bot_id: Some(bot.id),
+                virtual_token_id: Some(token.id),
+                method,
+                status_code: status.as_u16(),
+                decision: "allowed".to_string(),
+                duration_ms: elapsed_ms(started),
+                detail: "Proxied getFile".to_string(),
+            },
+        );
+        spawn_touch_last_used(Arc::clone(&state.app.store), token.id);
+
+        return (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "application/json")],
+            rewritten,
+        )
+            .into_response();
+    }
+
+    let mut resp_headers = HeaderMap::new();
+    if let Some(ct) = upstream_resp.headers().get(reqwest::header::CONTENT_TYPE) {
+        if let Ok(val) = HeaderValue::from_bytes(ct.as_bytes()) {
+            resp_headers.insert(header::CONTENT_TYPE, val);
+        }
+    }
+    if let Some(cl) = upstream_resp.headers().get(reqwest::header::CONTENT_LENGTH) {
+        if let Ok(val) = HeaderValue::from_bytes(cl.as_bytes()) {
+            resp_headers.insert(header::CONTENT_LENGTH, val);
+        }
+    }
+
+    state
+        .app
+        .metrics
+        .requests_allowed
+        .fetch_add(1, Ordering::Relaxed);
+    record_audit(
+        &state.app,
+        NewAuditLog {
+            bot_id: Some(bot.id),
+            virtual_token_id: Some(token.id),
+            method,
+            status_code: status.as_u16(),
+            decision: "allowed".to_string(),
+            duration_ms: elapsed_ms(started),
+            detail: "Proxied to upstream".to_string(),
+        },
+    );
+    spawn_touch_last_used(Arc::clone(&state.app.store), token.id);
+
+    let stream = upstream_resp.bytes_stream();
+    let body = Body::from_stream(stream);
+    (status, resp_headers, body).into_response()
+}
+
+async fn handle_file_download(
+    State(state): State<ProxyState>,
+    Path((bot_seg, filepath)): Path<(String, String)>,
+    req: Request,
+) -> Response {
+    let started = Instant::now();
+    state
+        .app
+        .metrics
+        .requests_total
+        .fetch_add(1, Ordering::Relaxed);
+
+    let Some(vtoken) = bot_seg.strip_prefix("bot") else {
+        state
+            .app
+            .metrics
+            .requests_denied
+            .fetch_add(1, Ordering::Relaxed);
+        record_audit(
+            &state.app,
+            NewAuditLog {
+                bot_id: None,
+                virtual_token_id: None,
+                method: "file_download".to_string(),
+                status_code: StatusCode::NOT_FOUND.as_u16(),
+                decision: "denied".to_string(),
+                duration_ms: elapsed_ms(started),
+                detail: "Missing 'bot' prefix in file path".to_string(),
+            },
+        );
+        return tg_error_response(StatusCode::NOT_FOUND, "Not Found", None);
+    };
+
+    if vtoken.is_empty() {
+        state
+            .app
+            .metrics
+            .requests_denied
+            .fetch_add(1, Ordering::Relaxed);
+        return tg_error_response(StatusCode::UNAUTHORIZED, "Unauthorized", None);
+    }
+
+    let Some((token, bot)) = lookup_token_cloned(&state.app, vtoken).await else {
+        state
+            .app
+            .metrics
+            .requests_denied
+            .fetch_add(1, Ordering::Relaxed);
+        record_audit(
+            &state.app,
+            NewAuditLog {
+                bot_id: None,
+                virtual_token_id: None,
+                method: "file_download".to_string(),
+                status_code: StatusCode::UNAUTHORIZED.as_u16(),
+                decision: "denied".to_string(),
+                duration_ms: elapsed_ms(started),
+                detail: "Unknown virtual token for file download".to_string(),
+            },
+        );
+        return tg_error_response(StatusCode::UNAUTHORIZED, "Unauthorized", None);
+    };
+
+    if !token.enabled || !bot.enabled {
+        state
+            .app
+            .metrics
+            .requests_denied
+            .fetch_add(1, Ordering::Relaxed);
+        record_audit(
+            &state.app,
+            NewAuditLog {
+                bot_id: Some(bot.id),
+                virtual_token_id: Some(token.id),
+                method: "file_download".to_string(),
+                status_code: StatusCode::FORBIDDEN.as_u16(),
+                decision: "denied".to_string(),
+                duration_ms: elapsed_ms(started),
+                detail: "Bot or virtual token is disabled".to_string(),
+            },
+        );
+        return tg_error_response(
+            StatusCode::FORBIDDEN,
+            "Forbidden: bot or virtual token is disabled",
+            None,
+        );
+    }
+
+    if !token.allow_file_download {
+        state
+            .app
+            .metrics
+            .requests_denied
+            .fetch_add(1, Ordering::Relaxed);
+        record_audit(
+            &state.app,
+            NewAuditLog {
+                bot_id: Some(bot.id),
+                virtual_token_id: Some(token.id),
+                method: "file_download".to_string(),
+                status_code: StatusCode::FORBIDDEN.as_u16(),
+                decision: "denied".to_string(),
+                duration_ms: elapsed_ms(started),
+                detail: "File download is disabled for this token".to_string(),
+            },
+        );
+        return tg_error_response(
+            StatusCode::FORBIDDEN,
+            "Forbidden: file download is not allowed for this token",
+            None,
+        );
+    }
+
+    if let Err(retry_after) = state.policy.check_rate_limit(&token).await {
+        state
+            .app
+            .metrics
+            .requests_rate_limited
+            .fetch_add(1, Ordering::Relaxed);
+        record_audit(
+            &state.app,
+            NewAuditLog {
+                bot_id: Some(bot.id),
+                virtual_token_id: Some(token.id),
+                method: "file_download".to_string(),
+                status_code: StatusCode::TOO_MANY_REQUESTS.as_u16(),
+                decision: "rate_limited".to_string(),
+                duration_ms: elapsed_ms(started),
+                detail: format!("Rate limit exceeded; retry_after={retry_after}s"),
+            },
+        );
+        return tg_error_response(
+            StatusCode::TOO_MANY_REQUESTS,
+            format!("Too Many Requests: retry after {retry_after}"),
+            Some(retry_after),
+        );
+    }
+
+    // Check both raw URI path (catches %2e%2e before Axum segment decoding) and decoded filepath.
+    let raw_uri_path = req.uri().path();
+    let raw_rel = raw_uri_path
+        .strip_prefix("/file/")
+        .and_then(|rest| rest.split_once('/'))
+        .map(|(_, fp)| fp)
+        .unwrap_or(filepath.as_str());
+
+    let rel_path = match (
+        validate_safe_rel_path(raw_rel),
+        validate_safe_rel_path(&filepath),
+    ) {
+        (Ok(_), Ok(clean)) => clean,
+        (Err(reason), _) | (_, Err(reason)) => {
+            state
+                .app
+                .metrics
+                .requests_denied
+                .fetch_add(1, Ordering::Relaxed);
+            record_audit(
+                &state.app,
+                NewAuditLog {
+                    bot_id: Some(bot.id),
+                    virtual_token_id: Some(token.id),
+                    method: "file_download".to_string(),
+                    status_code: StatusCode::FORBIDDEN.as_u16(),
+                    decision: "denied".to_string(),
+                    duration_ms: elapsed_ms(started),
+                    detail: format!("Rejected unsafe file path: {reason}"),
+                },
+            );
+            return tg_error_response(StatusCode::FORBIDDEN, "Forbidden: invalid file path", None);
+        }
+    };
+
+    let bot_dir = state.app.config.tg_data_dir.join(&bot.real_token);
+    let target = bot_dir.join(&rel_path);
+
+    let Ok(canon_bot_dir) = tokio::fs::canonicalize(&bot_dir).await else {
+        return tg_error_response(StatusCode::NOT_FOUND, "File not found", None);
+    };
+    let Ok(canon_file) = tokio::fs::canonicalize(&target).await else {
+        return tg_error_response(StatusCode::NOT_FOUND, "File not found", None);
+    };
+
+    if !canon_file.starts_with(&canon_bot_dir) {
+        state
+            .app
+            .metrics
+            .requests_denied
+            .fetch_add(1, Ordering::Relaxed);
+        record_audit(
+            &state.app,
+            NewAuditLog {
+                bot_id: Some(bot.id),
+                virtual_token_id: Some(token.id),
+                method: "file_download".to_string(),
+                status_code: StatusCode::FORBIDDEN.as_u16(),
+                decision: "denied".to_string(),
+                duration_ms: elapsed_ms(started),
+                detail: "Canonical path escapes bot directory".to_string(),
+            },
+        );
+        return tg_error_response(StatusCode::FORBIDDEN, "Forbidden: invalid file path", None);
+    }
+
+    let Ok(meta) = tokio::fs::metadata(&canon_file).await else {
+        return tg_error_response(StatusCode::NOT_FOUND, "File not found", None);
+    };
+    if !meta.is_file() {
+        return tg_error_response(StatusCode::NOT_FOUND, "File not found", None);
+    }
+
+    let resp = match ServeFile::new(&canon_file).oneshot(req).await {
+        Ok(res) => res.map(Body::new),
+        Err(_) => {
+            return tg_error_response(StatusCode::INTERNAL_SERVER_ERROR, "File read error", None)
+        }
+    };
+
+    state
+        .app
+        .metrics
+        .requests_allowed
+        .fetch_add(1, Ordering::Relaxed);
+    state
+        .app
+        .metrics
+        .file_downloads_total
+        .fetch_add(1, Ordering::Relaxed);
+    record_audit(
+        &state.app,
+        NewAuditLog {
+            bot_id: Some(bot.id),
+            virtual_token_id: Some(token.id),
+            method: "file_download".to_string(),
+            status_code: resp.status().as_u16(),
+            decision: "allowed".to_string(),
+            duration_ms: elapsed_ms(started),
+            detail: format!("Downloaded {}", rel_path.display()),
+        },
+    );
+    spawn_touch_last_used(Arc::clone(&state.app.store), token.id);
+
+    resp
+}
+
+/// Validate that a relative file path contains only safe normal components without traversal.
+pub fn validate_safe_rel_path(raw: &str) -> Result<PathBuf, String> {
+    if raw.is_empty() {
+        return Err("empty path".to_string());
+    }
+
+    let decoded = percent_encoding::percent_decode_str(raw)
+        .decode_utf8()
+        .map_err(|_| "invalid UTF-8 in path".to_string())?;
+
+    for candidate in [raw, decoded.as_ref()] {
+        if candidate.is_empty()
+            || candidate.contains('\0')
+            || candidate.contains('\\')
+            || candidate.starts_with('/')
+        {
+            return Err("invalid characters or leading slash".to_string());
+        }
+        for seg in candidate.split('/') {
+            if seg.is_empty() || seg == "." || seg == ".." {
+                return Err("path traversal or empty segment".to_string());
+            }
+        }
+    }
+
+    let mut clean = PathBuf::new();
+    for comp in StdPath::new(decoded.as_ref()).components() {
+        match comp {
+            Component::Normal(part) => clean.push(part),
+            _ => return Err("non-normal path component".to_string()),
+        }
+    }
+
+    if clean.as_os_str().is_empty() {
+        return Err("empty normalized path".to_string());
+    }
+
+    Ok(clean)
+}
+
+/// Rewrite `getFile` JSON so `result.file_path` strips the real bot token prefix
+/// and no occurrence of `real_token` remains in the serialized response.
+pub fn rewrite_get_file_json(body: &[u8], real_token: &str) -> Vec<u8> {
+    if let Ok(mut val) = serde_json::from_slice::<serde_json::Value>(body) {
+        if let Some(fp_val) = val
+            .get_mut("result")
+            .and_then(|r| r.as_object_mut())
+            .and_then(|obj| obj.get_mut("file_path"))
+        {
+            if let Some(fp) = fp_val.as_str() {
+                let rewritten = strip_token_from_file_path(fp, real_token);
+                *fp_val = serde_json::Value::String(rewritten);
+            }
+        }
+        if let Ok(serialized) = serde_json::to_string(&val) {
+            return redact_token(&serialized, real_token).into_bytes();
+        }
+    }
+
+    let text = String::from_utf8_lossy(body);
+    redact_token(&text, real_token).into_bytes()
+}
+
+fn strip_token_from_file_path(file_path: &str, real_token: &str) -> String {
+    if real_token.is_empty() {
+        return file_path.to_string();
+    }
+
+    let slash_needle = format!("/{real_token}/");
+    if let Some(pos) = file_path.find(&slash_needle) {
+        return file_path[pos + slash_needle.len()..].to_string();
+    }
+
+    let prefix_needle = format!("{real_token}/");
+    if let Some(rest) = file_path.strip_prefix(&prefix_needle) {
+        return rest.to_string();
+    }
+
+    redact_token(file_path, real_token)
+}
+
+fn redact_token(input: &str, real_token: &str) -> String {
+    if real_token.is_empty() {
+        input.to_string()
+    } else {
+        input.replace(real_token, "[REDACTED]")
+    }
+}
+
+async fn lookup_token_cloned(
+    app: &AppState,
+    raw_vtoken: &str,
+) -> Option<(VirtualTokenRecord, BotRuntime)> {
+    let cache = app.store.cache().read().await;
+    cache
+        .lookup_token_by_raw(raw_vtoken)
+        .map(|(t, b)| (t.clone(), b.clone()))
+}
+
+fn record_audit(app: &AppState, entry: NewAuditLog) {
+    if app.audit_tx.try_send(entry).is_err() {
+        app.metrics.audit_dropped.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+fn spawn_touch_last_used(store: Arc<dyn StoreApi>, token_id: i64) {
+    tokio::spawn(async move {
+        let _ = store.touch_token_last_used(token_id).await;
+    });
+}
+
+fn elapsed_ms(started: Instant) -> i64 {
+    started.elapsed().as_millis().min(i64::MAX as u128) as i64
+}
+
+async fn parse_params_as_json(
+    query: Option<&str>,
+    content_type: Option<&str>,
+    body: &[u8],
+) -> serde_json::Value {
+    let mut map = serde_json::Map::new();
+
+    if let Some(q) = query {
+        for (k, v) in url::form_urlencoded::parse(q.as_bytes()) {
+            map.insert(k.into_owned(), parse_param_scalar(&v));
+        }
+    }
+
+    if !body.is_empty() {
+        let mime = content_type
+            .and_then(|ct| ct.split(';').next())
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+
+        if mime == "application/json"
+            || (mime.is_empty() && body.trim_ascii_start().starts_with(b"{"))
+        {
+            if let Ok(serde_json::Value::Object(obj)) =
+                serde_json::from_slice::<serde_json::Value>(body)
+            {
+                for (k, v) in obj {
+                    map.insert(k, v);
+                }
+            }
+        } else if mime == "application/x-www-form-urlencoded" || mime.is_empty() {
+            for (k, v) in url::form_urlencoded::parse(body) {
+                map.insert(k.into_owned(), parse_param_scalar(&v));
+            }
+        } else if mime == "multipart/form-data" {
+            if let Some(ct) = content_type {
+                if let Ok(boundary) = multer::parse_boundary(ct) {
+                    let owned = Bytes::copy_from_slice(body);
+                    let body_stream =
+                        stream::once(async move { Ok::<_, std::convert::Infallible>(owned) });
+                    let mut multipart = multer::Multipart::new(body_stream, boundary);
+                    while let Ok(Some(field)) = multipart.next_field().await {
+                        if let Some(name) = field.name().map(ToOwned::to_owned) {
+                            if let Ok(text) = field.text().await {
+                                map.insert(name, parse_param_scalar(&text));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    serde_json::Value::Object(map)
+}
+
+fn parse_param_scalar(raw: &str) -> serde_json::Value {
+    let trimmed = raw.trim();
+    if trimmed.starts_with('[') || trimmed.starts_with('{') {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(trimmed) {
+            return v;
+        }
+    }
+    if trimmed == "true" {
+        return serde_json::Value::Bool(true);
+    }
+    if trimmed == "false" {
+        return serde_json::Value::Bool(false);
+    }
+    if let Ok(n) = trimmed.parse::<i64>() {
+        return serde_json::Value::Number(n.into());
+    }
+    serde_json::Value::String(raw.to_string())
+}
+
+fn parse_get_updates_params(val: &serde_json::Value) -> GetUpdatesParams {
+    let mut params = GetUpdatesParams::default();
+
+    if let Some(offset) = val.get("offset").and_then(json_as_i64) {
+        params.offset = Some(offset);
+    }
+    if let Some(limit) = val.get("limit").and_then(json_as_u64) {
+        params.limit = limit as usize;
+    }
+    if let Some(timeout) = val.get("timeout").and_then(json_as_u64) {
+        params.timeout = timeout;
+    }
+    if let Some(allowed) = val.get("allowed_updates") {
+        match allowed {
+            serde_json::Value::Array(arr) => {
+                params.allowed_updates = arr
+                    .iter()
+                    .filter_map(|v| v.as_str().map(ToOwned::to_owned))
+                    .collect();
+            }
+            serde_json::Value::String(s) => {
+                if let Ok(parsed) = serde_json::from_str::<Vec<String>>(s) {
+                    params.allowed_updates = parsed;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    params
+}
+
+fn json_as_i64(v: &serde_json::Value) -> Option<i64> {
+    match v {
+        serde_json::Value::Number(n) => n.as_i64(),
+        serde_json::Value::String(s) => s.trim().parse::<i64>().ok(),
+        _ => None,
+    }
+}
+
+fn json_as_u64(v: &serde_json::Value) -> Option<u64> {
+    match v {
+        serde_json::Value::Number(n) => n.as_u64(),
+        serde_json::Value::String(s) => s.trim().parse::<u64>().ok(),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_rewrite_get_file_json_strips_token_and_never_leaks() {
+        let real_token = "123456:ABCdefGHIjklMNO";
+
+        // Local Bot API absolute path containing /<real_token>/
+        let input = serde_json::json!({
+            "ok": true,
+            "result": {
+                "file_id": "FILE1",
+                "file_unique_id": "UNIQ1",
+                "file_size": 1024,
+                "file_path": format!("/data/tg-api/{real_token}/documents/report.pdf")
+            }
+        });
+        let out = rewrite_get_file_json(input.to_string().as_bytes(), real_token);
+        let parsed: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(parsed["result"]["file_path"], "documents/report.pdf");
+        assert!(!String::from_utf8_lossy(&out).contains(real_token));
+
+        // Relative path starting with <real_token>/
+        let input2 = serde_json::json!({
+            "ok": true,
+            "result": {
+                "file_path": format!("{real_token}/photos/img.jpg")
+            }
+        });
+        let out2 = rewrite_get_file_json(input2.to_string().as_bytes(), real_token);
+        let parsed2: serde_json::Value = serde_json::from_slice(&out2).unwrap();
+        assert_eq!(parsed2["result"]["file_path"], "photos/img.jpg");
+        assert!(!String::from_utf8_lossy(&out2).contains(real_token));
+
+        // Token appearing anywhere else in response is also redacted
+        let input3 = serde_json::json!({
+            "ok": true,
+            "description": format!("token {real_token} leaked"),
+            "result": {
+                "file_path": "voice/msg.ogg"
+            }
+        });
+        let out3 = rewrite_get_file_json(input3.to_string().as_bytes(), real_token);
+        let out3_str = String::from_utf8(out3).unwrap();
+        assert!(!out3_str.contains(real_token));
+        assert!(out3_str.contains("[REDACTED]"));
+    }
+
+    #[test]
+    fn test_validate_safe_rel_path_rejects_traversal() {
+        assert_eq!(
+            validate_safe_rel_path("documents/file_0.pdf").unwrap(),
+            PathBuf::from("documents/file_0.pdf")
+        );
+        assert_eq!(
+            validate_safe_rel_path("photos/sub%20dir/pic.png").unwrap(),
+            PathBuf::from("photos/sub dir/pic.png")
+        );
+
+        for bad in [
+            "",
+            "../secret.txt",
+            "documents/../../etc/passwd",
+            "%2e%2e/etc/passwd",
+            "documents/%2e%2e/secret",
+            "./file.txt",
+            "documents/./file.txt",
+            "/etc/passwd",
+            "documents\\file.txt",
+            "documents/%5cfile.txt",
+            "documents//file.txt",
+            "documents/file.txt\0.jpg",
+            "documents/file%00.jpg",
+        ] {
+            assert!(
+                validate_safe_rel_path(bad).is_err(),
+                "expected '{bad}' to be rejected"
+            );
+        }
+    }
+}

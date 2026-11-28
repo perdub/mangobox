@@ -1,0 +1,1145 @@
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::{anyhow, Context, Result};
+use async_trait::async_trait;
+use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteRow};
+use sqlx::{QueryBuilder, Row, Sqlite, SqlitePool};
+use tokio::sync::{mpsc, RwLock};
+
+use crate::config::AppConfig;
+use crate::crypto::{generate_virtual_token, MasterCipher};
+use crate::models::{
+    mask_token, now_iso, sha256_hex, AuditLogQuery, AuditLogRow, BotRuntime, CreateBotInput,
+    CreateTokenInput, GatewayCache, IngressMode, Metrics, NewAuditLog, StoreApi, UpdateBotPatch,
+    UpdateMode, UpdateTokenPatch, VirtualTokenRecord, VirtualWebhookPatch,
+};
+
+const AUDIT_CHANNEL_CAPACITY: usize = 1024;
+const DEFAULT_AUDIT_LIMIT: i64 = 100;
+const MAX_AUDIT_LIMIT: i64 = 1000;
+
+/// SQLite-backed persistence layer with an encrypted token cipher and in-memory cache.
+#[derive(Clone)]
+pub struct SqliteStore {
+    pool: SqlitePool,
+    cipher: Arc<MasterCipher>,
+    cache: Arc<RwLock<GatewayCache>>,
+}
+
+impl SqliteStore {
+    /// Open/create the SQLite database in WAL mode, run migrations, and populate the cache.
+    pub async fn connect(config: &AppConfig, cipher: Arc<MasterCipher>) -> Result<Self> {
+        if let Some(parent) = config.db_path.parent() {
+            if !parent.as_os_str().is_empty() {
+                tokio::fs::create_dir_all(parent).await.with_context(|| {
+                    format!("Failed to create DB parent directory {}", parent.display())
+                })?;
+            }
+        }
+
+        let opts = SqliteConnectOptions::new()
+            .filename(&config.db_path)
+            .create_if_missing(true)
+            .journal_mode(SqliteJournalMode::Wal)
+            .foreign_keys(true)
+            .busy_timeout(Duration::from_secs(5));
+
+        let pool = SqlitePoolOptions::new()
+            .max_connections(8)
+            .connect_with(opts)
+            .await
+            .with_context(|| format!("Failed to connect SQLite at {}", config.db_path.display()))?;
+
+        sqlx::migrate!("./migrations")
+            .run(&pool)
+            .await
+            .context("Failed to run SQLite migrations")?;
+
+        let store = Self {
+            pool,
+            cipher,
+            cache: Arc::new(RwLock::new(GatewayCache::default())),
+        };
+        store.reload_cache().await?;
+        Ok(store)
+    }
+
+    pub fn pool(&self) -> &SqlitePool {
+        &self.pool
+    }
+
+    /// Spawn an async audit log writer bound to this store's pool.
+    pub fn spawn_audit_worker(
+        &self,
+        max_rows: i64,
+        metrics: Arc<Metrics>,
+    ) -> mpsc::Sender<NewAuditLog> {
+        spawn_audit_worker_inner(self.pool.clone(), max_rows, metrics)
+    }
+
+    fn row_to_bot(&self, row: &SqliteRow) -> Result<BotRuntime> {
+        let real_token_enc: Vec<u8> = row.try_get("real_token_enc")?;
+        let real_token = self.cipher.decrypt(&real_token_enc)?;
+        let ingress_str: String = row.try_get("ingress_mode")?;
+        let ingress_mode = IngressMode::parse(&ingress_str)
+            .ok_or_else(|| anyhow!("Invalid ingress_mode in DB: {ingress_str}"))?;
+        let enabled_int: i64 = row.try_get("enabled")?;
+
+        Ok(BotRuntime {
+            id: row.try_get("id")?,
+            tg_bot_id: row.try_get("tg_bot_id")?,
+            name: row.try_get("name")?,
+            username: row.try_get("username")?,
+            real_token_masked: mask_token(&real_token),
+            real_token,
+            ingress_mode,
+            webhook_secret: row.try_get("webhook_secret")?,
+            last_update_offset: row.try_get("last_update_offset")?,
+            enabled: enabled_int != 0,
+            created_at: row.try_get("created_at")?,
+            updated_at: row.try_get("updated_at")?,
+        })
+    }
+
+    fn row_to_token(row: &SqliteRow) -> Result<VirtualTokenRecord> {
+        let update_mode_str: String = row.try_get("update_mode")?;
+        let update_mode = UpdateMode::parse(&update_mode_str)
+            .ok_or_else(|| anyhow!("Invalid update_mode in DB: {update_mode_str}"))?;
+
+        let allow_file_download_int: i64 = row.try_get("allow_file_download")?;
+        let allow_updates_int: i64 = row.try_get("allow_updates")?;
+        let enabled_int: i64 = row.try_get("enabled")?;
+        let rps: i64 = row.try_get("rate_limit_rps")?;
+        let burst: i64 = row.try_get("rate_limit_burst")?;
+
+        Ok(VirtualTokenRecord {
+            id: row.try_get("id")?,
+            bot_id: row.try_get("bot_id")?,
+            name: row.try_get("name")?,
+            token_hash: row.try_get("token_hash")?,
+            token_prefix: row.try_get("token_prefix")?,
+            allow_methods: parse_json_col(row, "allow_methods")?,
+            deny_methods: parse_json_col(row, "deny_methods")?,
+            allowed_chat_ids: parse_json_col(row, "allowed_chat_ids")?,
+            allow_file_download: allow_file_download_int != 0,
+            rate_limit_rps: u32::try_from(rps.max(0)).unwrap_or(u32::MAX),
+            rate_limit_burst: u32::try_from(burst.max(0)).unwrap_or(u32::MAX),
+            allow_updates: allow_updates_int != 0,
+            update_mode,
+            routing_group: row.try_get("routing_group")?,
+            filter_update_types: parse_json_col(row, "filter_update_types")?,
+            filter_chat_ids: parse_json_col(row, "filter_chat_ids")?,
+            filter_user_ids: parse_json_col(row, "filter_user_ids")?,
+            filter_command_prefixes: parse_json_col(row, "filter_command_prefixes")?,
+            filter_callback_prefixes: parse_json_col(row, "filter_callback_prefixes")?,
+            virtual_webhook_url: row.try_get("virtual_webhook_url")?,
+            virtual_webhook_secret: row.try_get("virtual_webhook_secret")?,
+            virtual_webhook_allowed_updates: parse_json_col(
+                row,
+                "virtual_webhook_allowed_updates",
+            )?,
+            last_webhook_error: row.try_get("last_webhook_error")?,
+            last_webhook_error_at: row.try_get("last_webhook_error_at")?,
+            enabled: enabled_int != 0,
+            last_used_at: row.try_get("last_used_at")?,
+            created_at: row.try_get("created_at")?,
+            updated_at: row.try_get("updated_at")?,
+        })
+    }
+
+    async fn fetch_bot_row(&self, bot_id: i64) -> Result<Option<BotRuntime>> {
+        let row = sqlx::query(
+            "SELECT id, tg_bot_id, name, username, real_token_enc, ingress_mode, webhook_secret,
+                    last_update_offset, enabled, created_at, updated_at
+             FROM bots WHERE id = ?",
+        )
+        .bind(bot_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        row.as_ref().map(|r| self.row_to_bot(r)).transpose()
+    }
+
+    async fn fetch_token_row(&self, token_id: i64) -> Result<Option<VirtualTokenRecord>> {
+        let row = sqlx::query(
+            "SELECT id, bot_id, name, token_hash, token_prefix, allow_methods, deny_methods,
+                    allowed_chat_ids, allow_file_download, rate_limit_rps, rate_limit_burst,
+                    allow_updates, update_mode, routing_group, filter_update_types, filter_chat_ids,
+                    filter_user_ids, filter_command_prefixes, filter_callback_prefixes,
+                    virtual_webhook_url, virtual_webhook_secret, virtual_webhook_allowed_updates,
+                    last_webhook_error, last_webhook_error_at, enabled, last_used_at,
+                    created_at, updated_at
+             FROM virtual_tokens WHERE id = ?",
+        )
+        .bind(token_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        row.as_ref().map(Self::row_to_token).transpose()
+    }
+}
+
+/// Spawn a background worker that persists queued audit log entries and prunes older rows
+/// beyond `max_rows`.
+pub fn spawn_audit_worker(
+    _store: Arc<dyn StoreApi>,
+    pool: SqlitePool,
+    max_rows: i64,
+    metrics: Arc<Metrics>,
+) -> mpsc::Sender<NewAuditLog> {
+    spawn_audit_worker_inner(pool, max_rows, metrics)
+}
+
+fn spawn_audit_worker_inner(
+    pool: SqlitePool,
+    max_rows: i64,
+    metrics: Arc<Metrics>,
+) -> mpsc::Sender<NewAuditLog> {
+    let (tx, mut rx) = mpsc::channel::<NewAuditLog>(AUDIT_CHANNEL_CAPACITY);
+    tokio::spawn(async move {
+        while let Some(entry) = rx.recv().await {
+            if let Err(err) = insert_audit_row(&pool, &entry).await {
+                metrics.audit_dropped.fetch_add(1, Ordering::Relaxed);
+                tracing::warn!(error = %err, "Failed to insert audit log entry");
+                continue;
+            }
+            if max_rows > 0 {
+                if let Err(err) = prune_audit_logs(&pool, max_rows).await {
+                    tracing::warn!(error = %err, "Failed to prune audit logs");
+                }
+            }
+        }
+    });
+    tx
+}
+
+async fn insert_audit_row(pool: &SqlitePool, entry: &NewAuditLog) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO audit_logs (timestamp, bot_id, virtual_token_id, method, status_code, decision, duration_ms, detail)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(now_iso())
+    .bind(entry.bot_id)
+    .bind(entry.virtual_token_id)
+    .bind(&entry.method)
+    .bind(i64::from(entry.status_code))
+    .bind(&entry.decision)
+    .bind(entry.duration_ms)
+    .bind(&entry.detail)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Delete audit log rows beyond the newest `max_rows` entries.
+pub async fn prune_audit_logs(pool: &SqlitePool, max_rows: i64) -> Result<u64> {
+    if max_rows <= 0 {
+        return Ok(0);
+    }
+    let res = sqlx::query(
+        "DELETE FROM audit_logs
+         WHERE id NOT IN (SELECT id FROM audit_logs ORDER BY id DESC LIMIT ?)",
+    )
+    .bind(max_rows)
+    .execute(pool)
+    .await?;
+    Ok(res.rows_affected())
+}
+
+#[async_trait]
+impl StoreApi for SqliteStore {
+    fn cache(&self) -> &Arc<RwLock<GatewayCache>> {
+        &self.cache
+    }
+
+    async fn reload_cache(&self) -> Result<()> {
+        let bot_rows = sqlx::query(
+            "SELECT id, tg_bot_id, name, username, real_token_enc, ingress_mode, webhook_secret,
+                    last_update_offset, enabled, created_at, updated_at
+             FROM bots ORDER BY id ASC",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+
+        let token_rows = sqlx::query(
+            "SELECT id, bot_id, name, token_hash, token_prefix, allow_methods, deny_methods,
+                    allowed_chat_ids, allow_file_download, rate_limit_rps, rate_limit_burst,
+                    allow_updates, update_mode, routing_group, filter_update_types, filter_chat_ids,
+                    filter_user_ids, filter_command_prefixes, filter_callback_prefixes,
+                    virtual_webhook_url, virtual_webhook_secret, virtual_webhook_allowed_updates,
+                    last_webhook_error, last_webhook_error_at, enabled, last_used_at,
+                    created_at, updated_at
+             FROM virtual_tokens ORDER BY id ASC",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+
+        let mut next = GatewayCache {
+            bots_by_id: HashMap::with_capacity(bot_rows.len()),
+            bot_id_by_tg_id: HashMap::with_capacity(bot_rows.len()),
+            tokens_by_id: HashMap::with_capacity(token_rows.len()),
+            token_id_by_hash: HashMap::with_capacity(token_rows.len()),
+            tokens_by_bot: HashMap::new(),
+        };
+
+        for row in &bot_rows {
+            let bot = self.row_to_bot(row)?;
+            next.bot_id_by_tg_id.insert(bot.tg_bot_id, bot.id);
+            next.bots_by_id.insert(bot.id, bot);
+        }
+
+        for row in &token_rows {
+            let token = Self::row_to_token(row)?;
+            next.token_id_by_hash
+                .insert(token.token_hash.clone(), token.id);
+            next.tokens_by_bot
+                .entry(token.bot_id)
+                .or_default()
+                .push(token.id);
+            next.tokens_by_id.insert(token.id, token);
+        }
+
+        let mut guard = self.cache.write().await;
+        *guard = next;
+        Ok(())
+    }
+
+    async fn create_bot(&self, input: CreateBotInput) -> Result<BotRuntime> {
+        let encrypted = self.cipher.encrypt(&input.real_token)?;
+        let now = now_iso();
+        let res = sqlx::query(
+            "INSERT INTO bots (tg_bot_id, name, username, real_token_enc, ingress_mode, webhook_secret,
+                               last_update_offset, enabled, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?)",
+        )
+        .bind(input.tg_bot_id)
+        .bind(&input.name)
+        .bind(&input.username)
+        .bind(encrypted)
+        .bind(input.ingress_mode.as_str())
+        .bind(&input.webhook_secret)
+        .bind(i64::from(input.enabled))
+        .bind(&now)
+        .bind(&now)
+        .execute(&self.pool)
+        .await?;
+
+        let bot_id = res.last_insert_rowid();
+        self.reload_cache().await?;
+        let guard = self.cache.read().await;
+        guard
+            .bots_by_id
+            .get(&bot_id)
+            .cloned()
+            .ok_or_else(|| anyhow!("Created bot {bot_id} missing from cache"))
+    }
+
+    async fn update_bot(&self, bot_id: i64, patch: UpdateBotPatch) -> Result<Option<BotRuntime>> {
+        let Some(existing) = self.fetch_bot_row(bot_id).await? else {
+            return Ok(None);
+        };
+
+        let name = patch.name.unwrap_or(existing.name);
+        let username = patch.username.unwrap_or(existing.username);
+        let real_token = patch.real_token.unwrap_or(existing.real_token);
+        let real_token_enc = self.cipher.encrypt(&real_token)?;
+        let ingress_mode = patch.ingress_mode.unwrap_or(existing.ingress_mode);
+        let enabled = patch.enabled.unwrap_or(existing.enabled);
+        let now = now_iso();
+
+        sqlx::query(
+            "UPDATE bots
+             SET name = ?, username = ?, real_token_enc = ?, ingress_mode = ?, enabled = ?, updated_at = ?
+             WHERE id = ?",
+        )
+        .bind(name)
+        .bind(username)
+        .bind(real_token_enc)
+        .bind(ingress_mode.as_str())
+        .bind(i64::from(enabled))
+        .bind(&now)
+        .bind(bot_id)
+        .execute(&self.pool)
+        .await?;
+
+        self.reload_cache().await?;
+        let guard = self.cache.read().await;
+        Ok(guard.bots_by_id.get(&bot_id).cloned())
+    }
+
+    async fn delete_bot(&self, bot_id: i64) -> Result<bool> {
+        let res = sqlx::query("DELETE FROM bots WHERE id = ?")
+            .bind(bot_id)
+            .execute(&self.pool)
+            .await?;
+        if res.rows_affected() > 0 {
+            self.reload_cache().await?;
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    }
+
+    async fn update_bot_offset(&self, bot_id: i64, offset: i64) -> Result<()> {
+        let now = now_iso();
+        sqlx::query("UPDATE bots SET last_update_offset = ?, updated_at = ? WHERE id = ?")
+            .bind(offset)
+            .bind(&now)
+            .bind(bot_id)
+            .execute(&self.pool)
+            .await?;
+
+        let mut guard = self.cache.write().await;
+        if let Some(bot) = guard.bots_by_id.get_mut(&bot_id) {
+            bot.last_update_offset = offset;
+            bot.updated_at = now;
+        }
+        Ok(())
+    }
+
+    async fn create_virtual_token(
+        &self,
+        input: CreateTokenInput,
+    ) -> Result<(VirtualTokenRecord, String)> {
+        let bot_row = sqlx::query("SELECT tg_bot_id FROM bots WHERE id = ?")
+            .bind(input.bot_id)
+            .fetch_optional(&self.pool)
+            .await?
+            .ok_or_else(|| anyhow!("Bot {} not found", input.bot_id))?;
+        let tg_bot_id: i64 = bot_row.try_get("tg_bot_id")?;
+
+        let plain_token = generate_virtual_token(tg_bot_id);
+        let token_hash = sha256_hex(&plain_token);
+        let token_prefix = build_token_prefix(&plain_token);
+        let now = now_iso();
+
+        let res = sqlx::query(
+            "INSERT INTO virtual_tokens (
+                bot_id, name, token_hash, token_prefix, allow_methods, deny_methods,
+                allowed_chat_ids, allow_file_download, rate_limit_rps, rate_limit_burst,
+                allow_updates, update_mode, routing_group, filter_update_types, filter_chat_ids,
+                filter_user_ids, filter_command_prefixes, filter_callback_prefixes,
+                enabled, created_at, updated_at
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(input.bot_id)
+        .bind(&input.name)
+        .bind(&token_hash)
+        .bind(&token_prefix)
+        .bind(serde_json::to_string(&input.allow_methods)?)
+        .bind(serde_json::to_string(&input.deny_methods)?)
+        .bind(serde_json::to_string(&input.allowed_chat_ids)?)
+        .bind(i64::from(input.allow_file_download))
+        .bind(i64::from(input.rate_limit_rps))
+        .bind(i64::from(input.rate_limit_burst))
+        .bind(i64::from(input.allow_updates))
+        .bind(input.update_mode.as_str())
+        .bind(&input.routing_group)
+        .bind(serde_json::to_string(&input.filter_update_types)?)
+        .bind(serde_json::to_string(&input.filter_chat_ids)?)
+        .bind(serde_json::to_string(&input.filter_user_ids)?)
+        .bind(serde_json::to_string(&input.filter_command_prefixes)?)
+        .bind(serde_json::to_string(&input.filter_callback_prefixes)?)
+        .bind(i64::from(input.enabled))
+        .bind(&now)
+        .bind(&now)
+        .execute(&self.pool)
+        .await?;
+
+        let token_id = res.last_insert_rowid();
+        self.reload_cache().await?;
+        let guard = self.cache.read().await;
+        let rec = guard
+            .tokens_by_id
+            .get(&token_id)
+            .cloned()
+            .ok_or_else(|| anyhow!("Created token {token_id} missing from cache"))?;
+        Ok((rec, plain_token))
+    }
+
+    async fn update_virtual_token(
+        &self,
+        token_id: i64,
+        patch: UpdateTokenPatch,
+    ) -> Result<Option<VirtualTokenRecord>> {
+        let Some(existing) = self.fetch_token_row(token_id).await? else {
+            return Ok(None);
+        };
+
+        let name = patch.name.unwrap_or(existing.name);
+        let allow_methods = patch.allow_methods.unwrap_or(existing.allow_methods);
+        let deny_methods = patch.deny_methods.unwrap_or(existing.deny_methods);
+        let allowed_chat_ids = patch.allowed_chat_ids.unwrap_or(existing.allowed_chat_ids);
+        let allow_file_download = patch
+            .allow_file_download
+            .unwrap_or(existing.allow_file_download);
+        let rate_limit_rps = patch.rate_limit_rps.unwrap_or(existing.rate_limit_rps);
+        let rate_limit_burst = patch.rate_limit_burst.unwrap_or(existing.rate_limit_burst);
+        let allow_updates = patch.allow_updates.unwrap_or(existing.allow_updates);
+        let update_mode = patch.update_mode.unwrap_or(existing.update_mode);
+        let routing_group = patch.routing_group.unwrap_or(existing.routing_group);
+        let filter_update_types = patch
+            .filter_update_types
+            .unwrap_or(existing.filter_update_types);
+        let filter_chat_ids = patch.filter_chat_ids.unwrap_or(existing.filter_chat_ids);
+        let filter_user_ids = patch.filter_user_ids.unwrap_or(existing.filter_user_ids);
+        let filter_command_prefixes = patch
+            .filter_command_prefixes
+            .unwrap_or(existing.filter_command_prefixes);
+        let filter_callback_prefixes = patch
+            .filter_callback_prefixes
+            .unwrap_or(existing.filter_callback_prefixes);
+        let virtual_webhook_url = patch
+            .virtual_webhook_url
+            .unwrap_or(existing.virtual_webhook_url);
+        let virtual_webhook_secret = patch
+            .virtual_webhook_secret
+            .unwrap_or(existing.virtual_webhook_secret);
+        let virtual_webhook_allowed_updates = patch
+            .virtual_webhook_allowed_updates
+            .unwrap_or(existing.virtual_webhook_allowed_updates);
+        let enabled = patch.enabled.unwrap_or(existing.enabled);
+        let now = now_iso();
+
+        sqlx::query(
+            "UPDATE virtual_tokens
+             SET name = ?, allow_methods = ?, deny_methods = ?, allowed_chat_ids = ?,
+                 allow_file_download = ?, rate_limit_rps = ?, rate_limit_burst = ?,
+                 allow_updates = ?, update_mode = ?, routing_group = ?,
+                 filter_update_types = ?, filter_chat_ids = ?, filter_user_ids = ?,
+                 filter_command_prefixes = ?, filter_callback_prefixes = ?,
+                 virtual_webhook_url = ?, virtual_webhook_secret = ?,
+                 virtual_webhook_allowed_updates = ?, enabled = ?, updated_at = ?
+             WHERE id = ?",
+        )
+        .bind(name)
+        .bind(serde_json::to_string(&allow_methods)?)
+        .bind(serde_json::to_string(&deny_methods)?)
+        .bind(serde_json::to_string(&allowed_chat_ids)?)
+        .bind(i64::from(allow_file_download))
+        .bind(i64::from(rate_limit_rps))
+        .bind(i64::from(rate_limit_burst))
+        .bind(i64::from(allow_updates))
+        .bind(update_mode.as_str())
+        .bind(routing_group)
+        .bind(serde_json::to_string(&filter_update_types)?)
+        .bind(serde_json::to_string(&filter_chat_ids)?)
+        .bind(serde_json::to_string(&filter_user_ids)?)
+        .bind(serde_json::to_string(&filter_command_prefixes)?)
+        .bind(serde_json::to_string(&filter_callback_prefixes)?)
+        .bind(virtual_webhook_url)
+        .bind(virtual_webhook_secret)
+        .bind(serde_json::to_string(&virtual_webhook_allowed_updates)?)
+        .bind(i64::from(enabled))
+        .bind(&now)
+        .bind(token_id)
+        .execute(&self.pool)
+        .await?;
+
+        self.reload_cache().await?;
+        let guard = self.cache.read().await;
+        Ok(guard.tokens_by_id.get(&token_id).cloned())
+    }
+
+    async fn rotate_virtual_token(
+        &self,
+        token_id: i64,
+    ) -> Result<Option<(VirtualTokenRecord, String)>> {
+        let row = sqlx::query(
+            "SELECT b.tg_bot_id
+             FROM virtual_tokens vt
+             JOIN bots b ON b.id = vt.bot_id
+             WHERE vt.id = ?",
+        )
+        .bind(token_id)
+        .fetch_optional(&self.pool)
+        .await?;
+
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let tg_bot_id: i64 = row.try_get("tg_bot_id")?;
+
+        let plain_token = generate_virtual_token(tg_bot_id);
+        let token_hash = sha256_hex(&plain_token);
+        let token_prefix = build_token_prefix(&plain_token);
+        let now = now_iso();
+
+        sqlx::query(
+            "UPDATE virtual_tokens
+             SET token_hash = ?, token_prefix = ?, updated_at = ?
+             WHERE id = ?",
+        )
+        .bind(&token_hash)
+        .bind(&token_prefix)
+        .bind(&now)
+        .bind(token_id)
+        .execute(&self.pool)
+        .await?;
+
+        self.reload_cache().await?;
+        let guard = self.cache.read().await;
+        Ok(guard
+            .tokens_by_id
+            .get(&token_id)
+            .cloned()
+            .map(|rec| (rec, plain_token)))
+    }
+
+    async fn delete_virtual_token(&self, token_id: i64) -> Result<bool> {
+        let res = sqlx::query("DELETE FROM virtual_tokens WHERE id = ?")
+            .bind(token_id)
+            .execute(&self.pool)
+            .await?;
+        if res.rows_affected() > 0 {
+            self.reload_cache().await?;
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    }
+
+    async fn set_virtual_webhook(
+        &self,
+        token_id: i64,
+        patch: VirtualWebhookPatch,
+    ) -> Result<Option<VirtualTokenRecord>> {
+        let now = now_iso();
+        let res = sqlx::query(
+            "UPDATE virtual_tokens
+             SET virtual_webhook_url = ?,
+                 virtual_webhook_secret = ?,
+                 virtual_webhook_allowed_updates = ?,
+                 last_webhook_error = '',
+                 last_webhook_error_at = NULL,
+                 updated_at = ?
+             WHERE id = ?",
+        )
+        .bind(&patch.url)
+        .bind(&patch.secret_token)
+        .bind(serde_json::to_string(&patch.allowed_updates)?)
+        .bind(&now)
+        .bind(token_id)
+        .execute(&self.pool)
+        .await?;
+
+        if res.rows_affected() == 0 {
+            return Ok(None);
+        }
+
+        self.reload_cache().await?;
+        let guard = self.cache.read().await;
+        Ok(guard.tokens_by_id.get(&token_id).cloned())
+    }
+
+    async fn record_webhook_error(&self, token_id: i64, err: &str) -> Result<()> {
+        let now = now_iso();
+        sqlx::query(
+            "UPDATE virtual_tokens
+             SET last_webhook_error = ?, last_webhook_error_at = ?, updated_at = ?
+             WHERE id = ?",
+        )
+        .bind(err)
+        .bind(&now)
+        .bind(&now)
+        .bind(token_id)
+        .execute(&self.pool)
+        .await?;
+
+        let mut guard = self.cache.write().await;
+        if let Some(tok) = guard.tokens_by_id.get_mut(&token_id) {
+            tok.last_webhook_error = err.to_string();
+            tok.last_webhook_error_at = Some(now.clone());
+            tok.updated_at = now;
+        }
+        Ok(())
+    }
+
+    async fn clear_webhook_error(&self, token_id: i64) -> Result<()> {
+        let now = now_iso();
+        sqlx::query(
+            "UPDATE virtual_tokens
+             SET last_webhook_error = '', last_webhook_error_at = NULL, updated_at = ?
+             WHERE id = ?",
+        )
+        .bind(&now)
+        .bind(token_id)
+        .execute(&self.pool)
+        .await?;
+
+        let mut guard = self.cache.write().await;
+        if let Some(tok) = guard.tokens_by_id.get_mut(&token_id) {
+            tok.last_webhook_error.clear();
+            tok.last_webhook_error_at = None;
+            tok.updated_at = now;
+        }
+        Ok(())
+    }
+
+    async fn touch_token_last_used(&self, token_id: i64) -> Result<()> {
+        let now = now_iso();
+        sqlx::query("UPDATE virtual_tokens SET last_used_at = ? WHERE id = ?")
+            .bind(&now)
+            .bind(token_id)
+            .execute(&self.pool)
+            .await?;
+
+        let mut guard = self.cache.write().await;
+        if let Some(tok) = guard.tokens_by_id.get_mut(&token_id) {
+            tok.last_used_at = Some(now);
+        }
+        Ok(())
+    }
+
+    async fn query_audit_logs(&self, q: AuditLogQuery) -> Result<Vec<AuditLogRow>> {
+        let mut qb: QueryBuilder<Sqlite> = QueryBuilder::new(
+            "SELECT id, timestamp, bot_id, virtual_token_id, method, status_code, decision, duration_ms, detail
+             FROM audit_logs WHERE 1=1",
+        );
+
+        if let Some(bot_id) = q.bot_id {
+            qb.push(" AND bot_id = ");
+            qb.push_bind(bot_id);
+        }
+        if let Some(token_id) = q.virtual_token_id {
+            qb.push(" AND virtual_token_id = ");
+            qb.push_bind(token_id);
+        }
+        if let Some(ref decision) = q.decision {
+            if !decision.is_empty() {
+                qb.push(" AND decision = ");
+                qb.push_bind(decision);
+            }
+        }
+
+        let limit = q
+            .limit
+            .unwrap_or(DEFAULT_AUDIT_LIMIT)
+            .clamp(1, MAX_AUDIT_LIMIT);
+        let offset = q.offset.unwrap_or(0).max(0);
+        qb.push(" ORDER BY id DESC LIMIT ");
+        qb.push_bind(limit);
+        qb.push(" OFFSET ");
+        qb.push_bind(offset);
+
+        let rows = qb.build().fetch_all(&self.pool).await?;
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            out.push(AuditLogRow {
+                id: row.try_get("id")?,
+                timestamp: row.try_get("timestamp")?,
+                bot_id: row.try_get("bot_id")?,
+                virtual_token_id: row.try_get("virtual_token_id")?,
+                method: row.try_get("method")?,
+                status_code: row.try_get("status_code")?,
+                decision: row.try_get("decision")?,
+                duration_ms: row.try_get("duration_ms")?,
+                detail: row.try_get("detail")?,
+            });
+        }
+        Ok(out)
+    }
+
+    async fn insert_audit_log(&self, entry: NewAuditLog) -> Result<()> {
+        insert_audit_row(&self.pool, &entry).await
+    }
+
+    async fn get_admin_password_hash(&self, username: &str) -> Result<Option<String>> {
+        let row = sqlx::query("SELECT password_hash FROM admin_users WHERE username = ?")
+            .bind(username)
+            .fetch_optional(&self.pool)
+            .await?;
+        row.map(|r| r.try_get::<String, _>("password_hash"))
+            .transpose()
+            .map_err(Into::into)
+    }
+
+    async fn upsert_admin_user(&self, username: &str, password_hash: &str) -> Result<()> {
+        let now = now_iso();
+        sqlx::query(
+            "INSERT INTO admin_users (username, password_hash, updated_at)
+             VALUES (?, ?, ?)
+             ON CONFLICT(username) DO UPDATE SET
+                 password_hash = excluded.password_hash,
+                 updated_at = excluded.updated_at",
+        )
+        .bind(username)
+        .bind(password_hash)
+        .bind(&now)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    async fn create_session(
+        &self,
+        token_hash: &str,
+        username: &str,
+        expires_at: &str,
+    ) -> Result<()> {
+        let now = now_iso();
+        sqlx::query(
+            "INSERT INTO sessions (token_hash, username, expires_at, created_at)
+             VALUES (?, ?, ?, ?)",
+        )
+        .bind(token_hash)
+        .bind(username)
+        .bind(expires_at)
+        .bind(&now)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    async fn get_session_username(&self, token_hash: &str) -> Result<Option<String>> {
+        let now = now_iso();
+        let row =
+            sqlx::query("SELECT username FROM sessions WHERE token_hash = ? AND expires_at > ?")
+                .bind(token_hash)
+                .bind(&now)
+                .fetch_optional(&self.pool)
+                .await?;
+        row.map(|r| r.try_get::<String, _>("username"))
+            .transpose()
+            .map_err(Into::into)
+    }
+
+    async fn delete_session(&self, token_hash: &str) -> Result<()> {
+        sqlx::query("DELETE FROM sessions WHERE token_hash = ?")
+            .bind(token_hash)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    async fn backup_sqlite(&self, dest_path: &Path) -> Result<()> {
+        if let Some(parent) = dest_path.parent() {
+            if !parent.as_os_str().is_empty() {
+                tokio::fs::create_dir_all(parent).await?;
+            }
+        }
+        if tokio::fs::try_exists(dest_path).await.unwrap_or(false) {
+            tokio::fs::remove_file(dest_path).await?;
+        }
+        let dest_str = dest_path
+            .to_str()
+            .ok_or_else(|| anyhow!("Backup path is not valid UTF-8"))?;
+        sqlx::query("VACUUM INTO ?")
+            .bind(dest_str)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+}
+
+fn parse_json_col<T: serde::de::DeserializeOwned>(row: &SqliteRow, col: &str) -> Result<T> {
+    let raw: String = row.try_get(col)?;
+    serde_json::from_str(&raw).with_context(|| format!("Failed to parse JSON column {col}: {raw}"))
+}
+
+fn build_token_prefix(plain_token: &str) -> String {
+    if let Some((left, right)) = plain_token.split_once(":vt_") {
+        let preview_len = right.len().min(6);
+        format!("{left}:vt_{}...", &right[..preview_len])
+    } else {
+        let preview_len = plain_token.len().min(12);
+        format!("{}...", &plain_token[..preview_len])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::Duration as ChronoDuration;
+    use tempfile::TempDir;
+
+    async fn setup_store() -> (TempDir, SqliteStore) {
+        let dir = TempDir::new().unwrap();
+        let cfg = AppConfig::test_default(dir.path().to_path_buf(), "http://127.0.0.1:8081".into());
+        let cipher = Arc::new(MasterCipher::load_or_init(&cfg).unwrap());
+        let store = SqliteStore::connect(&cfg, cipher).await.unwrap();
+        (dir, store)
+    }
+
+    #[tokio::test]
+    async fn test_bot_crud_and_encrypted_token() {
+        let (_dir, store) = setup_store().await;
+
+        let created = store
+            .create_bot(CreateBotInput {
+                tg_bot_id: 111222,
+                name: "Alpha".into(),
+                username: "alpha_bot".into(),
+                real_token: "111222:REAL_SECRET_ABC".into(),
+                ingress_mode: IngressMode::ManagedPolling,
+                webhook_secret: "whsec".into(),
+                enabled: true,
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(created.tg_bot_id, 111222);
+        assert_eq!(created.real_token, "111222:REAL_SECRET_ABC");
+        assert_eq!(created.real_token_masked, "111222:****ABC");
+
+        // Verify stored blob in SQLite is encrypted and not plaintext
+        let row = sqlx::query("SELECT real_token_enc FROM bots WHERE id = ?")
+            .bind(created.id)
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+        let raw_blob: Vec<u8> = row.try_get("real_token_enc").unwrap();
+        assert!(!raw_blob
+            .windows("REAL_SECRET_ABC".len())
+            .any(|w| w == b"REAL_SECRET_ABC"));
+
+        // Update bot + offset
+        store.update_bot_offset(created.id, 42).await.unwrap();
+        let updated = store
+            .update_bot(
+                created.id,
+                UpdateBotPatch {
+                    name: Some("AlphaV2".into()),
+                    ingress_mode: Some(IngressMode::ManagedWebhook),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(updated.name, "AlphaV2");
+        assert_eq!(updated.ingress_mode, IngressMode::ManagedWebhook);
+        assert_eq!(updated.last_update_offset, 42);
+
+        // Delete bot
+        assert!(store.delete_bot(created.id).await.unwrap());
+        assert!(!store.delete_bot(created.id).await.unwrap());
+        assert!(store.cache().read().await.bots_by_id.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_virtual_tokens_crud_rotation_and_webhook() {
+        let (_dir, store) = setup_store().await;
+        let bot = store
+            .create_bot(CreateBotInput {
+                tg_bot_id: 555,
+                name: "Beta".into(),
+                username: "beta_bot".into(),
+                real_token: "555:REAL_BETA".into(),
+                ingress_mode: IngressMode::ManagedPolling,
+                webhook_secret: "sec".into(),
+                enabled: true,
+            })
+            .await
+            .unwrap();
+
+        let (tok, plain1) = store
+            .create_virtual_token(CreateTokenInput {
+                bot_id: bot.id,
+                name: "Worker1".into(),
+                allow_methods: vec!["sendMessage".into()],
+                deny_methods: vec!["logOut".into()],
+                allowed_chat_ids: vec![-100123],
+                allow_file_download: true,
+                rate_limit_rps: 10,
+                rate_limit_burst: 20,
+                allow_updates: true,
+                update_mode: UpdateMode::Fanout,
+                routing_group: "grp1".into(),
+                filter_update_types: vec!["message".into()],
+                filter_chat_ids: vec![-100123],
+                filter_user_ids: vec![],
+                filter_command_prefixes: vec!["/start".into()],
+                filter_callback_prefixes: vec![],
+                enabled: true,
+            })
+            .await
+            .unwrap();
+
+        assert!(plain1.starts_with("555:vt_"));
+        {
+            let cache = store.cache().read().await;
+            let (found_tok, found_bot) = cache.lookup_token_by_raw(&plain1).unwrap();
+            assert_eq!(found_tok.id, tok.id);
+            assert_eq!(found_bot.id, bot.id);
+        }
+
+        // Update token
+        let patched = store
+            .update_virtual_token(
+                tok.id,
+                UpdateTokenPatch {
+                    name: Some("Worker1-Updated".into()),
+                    update_mode: Some(UpdateMode::StickyChat),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(patched.name, "Worker1-Updated");
+        assert_eq!(patched.update_mode, UpdateMode::StickyChat);
+
+        // Rotate token invalidates old raw token and activates new one
+        let (rotated, plain2) = store.rotate_virtual_token(tok.id).await.unwrap().unwrap();
+        assert_ne!(plain1, plain2);
+        assert_ne!(rotated.token_hash, tok.token_hash);
+        {
+            let cache = store.cache().read().await;
+            assert!(cache.lookup_token_by_raw(&plain1).is_none());
+            assert!(cache.lookup_token_by_raw(&plain2).is_some());
+        }
+
+        // Webhook patch & errors
+        let wh = store
+            .set_virtual_webhook(
+                tok.id,
+                VirtualWebhookPatch {
+                    url: "https://worker.internal/hook".into(),
+                    secret_token: "hook-sec".into(),
+                    allowed_updates: vec!["message".into()],
+                },
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(wh.virtual_webhook_url, "https://worker.internal/hook");
+
+        store
+            .record_webhook_error(tok.id, "502 Bad Gateway")
+            .await
+            .unwrap();
+        assert_eq!(
+            store.cache().read().await.tokens_by_id[&tok.id].last_webhook_error,
+            "502 Bad Gateway"
+        );
+        store.clear_webhook_error(tok.id).await.unwrap();
+        assert!(store.cache().read().await.tokens_by_id[&tok.id]
+            .last_webhook_error
+            .is_empty());
+
+        store.touch_token_last_used(tok.id).await.unwrap();
+        assert!(store.cache().read().await.tokens_by_id[&tok.id]
+            .last_used_at
+            .is_some());
+
+        assert!(store.delete_virtual_token(tok.id).await.unwrap());
+        assert!(!store.delete_virtual_token(tok.id).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn test_audit_logs_and_pruning() {
+        let (_dir, store) = setup_store().await;
+        let metrics = Arc::new(Metrics::default());
+        let store_arc: Arc<dyn StoreApi> = Arc::new(store.clone());
+        let tx = spawn_audit_worker(store_arc, store.pool().clone(), 3, metrics);
+
+        for i in 0..5 {
+            tx.send(NewAuditLog {
+                bot_id: Some(1),
+                virtual_token_id: Some(2),
+                method: format!("method_{i}"),
+                status_code: 200,
+                decision: "allow".into(),
+                duration_ms: i,
+                detail: String::new(),
+            })
+            .await
+            .unwrap();
+        }
+        drop(tx);
+
+        // Give the background worker a moment to drain and prune.
+        for _ in 0..100 {
+            let rows = store
+                .query_audit_logs(AuditLogQuery::default())
+                .await
+                .unwrap();
+            if rows.len() == 3 && rows[0].method == "method_4" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+
+        let rows = store
+            .query_audit_logs(AuditLogQuery {
+                decision: Some("allow".into()),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].method, "method_4");
+        assert_eq!(rows[2].method, "method_2");
+    }
+
+    #[tokio::test]
+    async fn test_sessions_and_backup() {
+        let (dir, store) = setup_store().await;
+
+        store
+            .upsert_admin_user("admin", "$argon2id$hash1")
+            .await
+            .unwrap();
+        assert_eq!(
+            store
+                .get_admin_password_hash("admin")
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("$argon2id$hash1")
+        );
+        store
+            .upsert_admin_user("admin", "$argon2id$hash2")
+            .await
+            .unwrap();
+        assert_eq!(
+            store
+                .get_admin_password_hash("admin")
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("$argon2id$hash2")
+        );
+
+        let future = (chrono::Utc::now() + ChronoDuration::hours(1)).to_rfc3339();
+        let past = (chrono::Utc::now() - ChronoDuration::hours(1)).to_rfc3339();
+
+        store
+            .create_session("hash_valid", "admin", &future)
+            .await
+            .unwrap();
+        store
+            .create_session("hash_expired", "admin", &past)
+            .await
+            .unwrap();
+
+        assert_eq!(
+            store
+                .get_session_username("hash_valid")
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("admin")
+        );
+        assert_eq!(
+            store.get_session_username("hash_expired").await.unwrap(),
+            None
+        );
+
+        store.delete_session("hash_valid").await.unwrap();
+        assert_eq!(
+            store.get_session_username("hash_valid").await.unwrap(),
+            None
+        );
+
+        // Backup SQLite twice to same destination path (must overwrite cleanly)
+        let backup_path = dir.path().join("backups/mangobox-backup.db");
+        store.backup_sqlite(&backup_path).await.unwrap();
+        assert!(backup_path.exists());
+        store.backup_sqlite(&backup_path).await.unwrap();
+        assert!(backup_path.metadata().unwrap().len() > 0);
+    }
+}
