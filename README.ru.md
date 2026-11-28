@@ -41,6 +41,8 @@
 
 ## Быстрый старт
 
+### Вариант 1: Docker Compose (рекомендуется)
+
 1. **Скопируйте `.env.example` в `.env`:**
 
    ```bash
@@ -62,19 +64,35 @@
    docker compose up -d
    ```
 
-   Либо используйте готовый образ из GitHub Container Registry:
+### Вариант 2: Запуск одной командой `docker run`
 
-   ```bash
-   docker pull ghcr.io/perdub/mangobox:main
-   ```
+```bash
+docker run -d \
+  --name mangobox \
+  --restart unless-stopped \
+  --read-only \
+  --cap-drop=ALL \
+  --security-opt=no-new-privileges:true \
+  --tmpfs /tmp:rw,noexec,nosuid,size=256m \
+  --tmpfs /tmp/telegram-bot-api:rw,noexec,nosuid,uid=101,gid=101,size=512m \
+  -v mangobox_data:/data \
+  -p 8080:8080 \
+  -e TELEGRAM_API_ID=12345678 \
+  -e TELEGRAM_API_HASH=0123456789abcdef0123456789abcdef \
+  -e MANGOBOX_ADMIN_PASSWORD=change-me-strong-password \
+  ghcr.io/perdub/mangobox:main
+```
 
-4. **Откройте админ-панель:**
-   - Перейдите на `http://localhost:8080/admin/`
-   - Если `MANGOBOX_ADMIN_PASSWORD` не задан, посмотрите сгенерированный пароль в логах первого запуска:
-     ```bash
-     docker compose logs mangobox | grep "Generated initial admin credentials"
-     ```
-   - Добавьте бота во вкладке **Bots** (или **Боты**) и создайте виртуальные токены во вкладке **Tokens & Routing**.
+> **Примечание:** наружу достаточно пробросить только порт `8080` (`8081` используется только внутри контейнера на `127.0.0.1` процессом `telegram-bot-api`). Если открываете админку по HTTP не с `localhost` (без HTTPS), добавьте `-e MANGOBOX_COOKIE_SECURE=false`.
+
+### Вход в админ-панель
+
+- Откройте `http://localhost:8080/admin/` (в интерфейсе есть переключатель языка **EN | RU**).
+- Если `MANGOBOX_ADMIN_PASSWORD` не задан, посмотрите сгенерированный пароль в логах первого запуска:
+  ```bash
+  docker logs mangobox | grep "Generated initial admin credentials"
+  ```
+- Добавьте бота во вкладке **Боты** и создайте виртуальные токены во вкладке **Токены и роутинг**.
 
 ---
 
@@ -220,6 +238,11 @@ MangoBox разделяет **способ получения апдейтов �
 | `MANGOBOX_JANITOR_INTERVAL_MINS` | `30` | Интервал фоновой очистки кэша в минутах. |
 | `MANGOBOX_AUDIT_MAX_ROWS` | `5000` | Лимит строк в таблице `audit_logs`. |
 | `MANGOBOX_BOOTSTRAP_BOTS` | *(пусто)* | JSON-массив ботов для авто-регистрации при старте. |
+| `MANGOBOX_BACKUP_TG_ENABLED` | `false` | Включить периодический автобэкап SQLite в Telegram-канал/чат. |
+| `MANGOBOX_BACKUP_TG_BOT_ID` | *(пусто)* | `id` (или `tg_bot_id`) бота для отправки бэкапов в Telegram. |
+| `MANGOBOX_BACKUP_TG_CHAT_ID` | *(пусто)* | Целевой `chat_id` канала/чата для бэкапов (например `-1001234567890`). |
+| `MANGOBOX_BACKUP_TG_THREAD_ID` | *(пусто)* | Опциональный ID топика супергруппы (`message_thread_id`). |
+| `MANGOBOX_BACKUP_TG_INTERVAL_HOURS` | `24` | Интервал автобэкапа в часах (`>= 1`). |
 
 ---
 

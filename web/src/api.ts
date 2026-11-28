@@ -8,8 +8,11 @@ import type {
   CreatedTokenDto,
   CreateTokenRequest,
   RecentUpdateEntry,
+  TelegramBackupConfigDto,
+  TelegramBackupRunResultDto,
   TokenPublicDto,
   UpdateBotRequest,
+  UpdateTelegramBackupRequest,
   UpdateTokenPatch,
 } from './types';
 
@@ -225,5 +228,24 @@ export const api = {
     a.remove();
     URL.revokeObjectURL(url);
     return filename;
+  },
+
+  getTelegramBackup(): Promise<TelegramBackupConfigDto> {
+    return request('/admin/api/maintenance/telegram-backup');
+  },
+
+  saveTelegramBackup(
+    body: UpdateTelegramBackupRequest,
+  ): Promise<TelegramBackupConfigDto> {
+    return request('/admin/api/maintenance/telegram-backup', {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    });
+  },
+
+  runTelegramBackup(): Promise<TelegramBackupRunResultDto> {
+    return request('/admin/api/maintenance/telegram-backup/run', {
+      method: 'POST',
+    });
   },
 };

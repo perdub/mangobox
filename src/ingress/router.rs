@@ -952,6 +952,25 @@ mod tests {
         async fn backup_sqlite(&self, _dest_path: &Path) -> anyhow::Result<()> {
             Ok(())
         }
+        async fn get_telegram_backup_config(
+            &self,
+        ) -> anyhow::Result<crate::models::TelegramBackupConfigDto> {
+            Ok(crate::models::TelegramBackupConfigDto::default())
+        }
+        async fn save_telegram_backup_config(
+            &self,
+            _input: crate::models::UpdateTelegramBackupRequest,
+        ) -> anyhow::Result<crate::models::TelegramBackupConfigDto> {
+            Ok(crate::models::TelegramBackupConfigDto::default())
+        }
+        async fn record_telegram_backup_result(
+            &self,
+            _run_at: &str,
+            _status: &str,
+            _error: &str,
+        ) -> anyhow::Result<()> {
+            Ok(())
+        }
     }
 
     fn make_bot(id: i64) -> BotRuntime {

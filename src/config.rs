@@ -85,6 +85,13 @@ pub struct AppConfig {
     pub janitor_interval_mins: u64,
     pub audit_max_rows: i64,
     pub bootstrap_bots: Vec<BootstrapBotConfig>,
+
+    // 3.4 Scheduled Telegram SQLite Backup
+    pub backup_tg_enabled: bool,
+    pub backup_tg_bot_id: Option<i64>,
+    pub backup_tg_chat_id: Option<i64>,
+    pub backup_tg_thread_id: Option<i64>,
+    pub backup_tg_interval_hours: u32,
 }
 
 impl AppConfig {
@@ -261,6 +268,12 @@ impl AppConfig {
             janitor_interval_mins: parse_num(vars, "MANGOBOX_JANITOR_INTERVAL_MINS", 30)?,
             audit_max_rows: parse_num(vars, "MANGOBOX_AUDIT_MAX_ROWS", 5000)?,
             bootstrap_bots,
+
+            backup_tg_enabled: parse_bool(vars, "MANGOBOX_BACKUP_TG_ENABLED", false)?,
+            backup_tg_bot_id: parse_opt_num(vars, "MANGOBOX_BACKUP_TG_BOT_ID")?,
+            backup_tg_chat_id: parse_opt_num(vars, "MANGOBOX_BACKUP_TG_CHAT_ID")?,
+            backup_tg_thread_id: parse_opt_num(vars, "MANGOBOX_BACKUP_TG_THREAD_ID")?,
+            backup_tg_interval_hours: parse_num(vars, "MANGOBOX_BACKUP_TG_INTERVAL_HOURS", 24)?,
         })
     }
 
@@ -315,6 +328,11 @@ impl AppConfig {
             janitor_interval_mins: 30,
             audit_max_rows: 5000,
             bootstrap_bots: Vec::new(),
+            backup_tg_enabled: false,
+            backup_tg_bot_id: None,
+            backup_tg_chat_id: None,
+            backup_tg_thread_id: None,
+            backup_tg_interval_hours: 24,
         }
     }
 }
@@ -355,6 +373,20 @@ where
             .parse::<T>()
             .map_err(|e| anyhow::anyhow!("Invalid value for {name} ({v}): {e}")),
         _ => Ok(default),
+    }
+}
+
+fn parse_opt_num<T>(vars: &HashMap<String, String>, name: &str) -> Result<Option<T>>
+where
+    T: std::str::FromStr,
+    <T as std::str::FromStr>::Err: std::fmt::Display,
+{
+    match read_var_or_file(vars, name)? {
+        Some(v) if !v.is_empty() => v
+            .parse::<T>()
+            .map(Some)
+            .map_err(|e| anyhow::anyhow!("Invalid value for {name} ({v}): {e}")),
+        _ => Ok(None),
     }
 }
 

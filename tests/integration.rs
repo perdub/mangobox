@@ -45,6 +45,7 @@ struct MockUpstreamState {
     calls: Arc<Mutex<Vec<RecordedUpstreamCall>>>,
     get_file_paths: Arc<Mutex<HashMap<String, String>>>,
     bot_usernames: Arc<Mutex<HashMap<String, BotMeInfo>>>,
+    fail_send_document: Arc<Mutex<HashMap<String, String>>>,
 }
 
 impl MockUpstreamState {
@@ -53,6 +54,7 @@ impl MockUpstreamState {
             calls: Arc::new(Mutex::new(Vec::new())),
             get_file_paths: Arc::new(Mutex::new(HashMap::new())),
             bot_usernames: Arc::new(Mutex::new(HashMap::new())),
+            fail_send_document: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 }
@@ -172,6 +174,7 @@ impl TestHarness {
             metrics,
             supervisor_status,
             audit_tx,
+            backup_notify: Arc::new(tokio::sync::Notify::new()),
             started_at: chrono::Utc::now(),
         };
 
@@ -308,26 +311,55 @@ async fn mock_upstream_handler(
             let mut file_hasher = Sha256::new();
             let mut file_size: usize = 0;
             let mut saw_document = false;
+            let mut doc_prefix = Vec::new();
+            let mut form_fields: HashMap<String, String> = HashMap::new();
 
             while let Ok(Some(mut field)) = multipart.next_field().await {
-                if field.name() == Some("document") {
+                let name = field.name().unwrap_or("").to_string();
+                if name == "document" {
                     saw_document = true;
                     while let Ok(Some(chunk)) = field.chunk().await {
+                        if doc_prefix.len() < 16 {
+                            let need = 16 - doc_prefix.len();
+                            doc_prefix.extend_from_slice(&chunk[..chunk.len().min(need)]);
+                        }
                         file_size += chunk.len();
                         file_hasher.update(&chunk);
                     }
-                } else {
-                    while let Ok(Some(_)) = field.chunk().await {}
+                } else if let Ok(text) = field.text().await {
+                    form_fields.insert(name, text);
                 }
             }
 
             let digest = hex::encode(file_hasher.finalize());
+            let chat_id_str = form_fields.get("chat_id").cloned().unwrap_or_default();
+            let thread_id_str = form_fields
+                .get("message_thread_id")
+                .cloned()
+                .unwrap_or_default();
+            let caption_str = form_fields.get("caption").cloned().unwrap_or_default();
+            let is_sqlite = doc_prefix.starts_with(b"SQLite format 3");
+
             state.calls.lock().await.push(RecordedUpstreamCall {
                 method_http: http_method,
                 token: token.clone(),
                 api_method: method.clone(),
-                body_text: format!("multipart file_size={file_size}"),
+                body_text: format!(
+                    "multipart file_size={file_size} chat_id={chat_id_str} thread_id={thread_id_str} is_sqlite={is_sqlite} caption={caption_str}"
+                ),
             });
+
+            if let Some(err_desc) = state.fail_send_document.lock().await.get(&token).cloned() {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({
+                        "ok": false,
+                        "error_code": 400,
+                        "description": err_desc,
+                    })),
+                )
+                    .into_response();
+            }
 
             return Json(json!({
                 "ok": saw_document,
@@ -1918,4 +1950,164 @@ async fn test_payments_callback_preset_combined_filters_dispatch() {
         "expected /pay, pay:, and pre_checkout_query; got {got_ids:?} for token {}",
         pay_tok.id
     );
+}
+
+#[tokio::test]
+async fn test_telegram_backup_config_run_and_error_redaction() {
+    let h = TestHarness::start().await;
+    let api_key = h.config.admin_api_key.as_deref().unwrap();
+    let real_token = "888999000:BACKUP_REAL_SECRET_XYZ";
+    let bot = h
+        .create_bot_direct(888_999_000, real_token, IngressMode::ManagedPolling)
+        .await;
+    let _tok = h.create_token_direct(bot.id, "backup-test-tok").await;
+
+    // 1. Validation checks on PUT /admin/api/maintenance/telegram-backup
+    let bad_interval = h
+        .client
+        .put(h.url("/admin/api/maintenance/telegram-backup"))
+        .bearer_auth(api_key)
+        .json(&json!({
+            "enabled": false,
+            "bot_id": bot.id,
+            "chat_id": -1001234567890_i64,
+            "message_thread_id": null,
+            "interval_hours": 0
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_interval.status(), StatusCode::BAD_REQUEST);
+
+    let bad_missing_chat = h
+        .client
+        .put(h.url("/admin/api/maintenance/telegram-backup"))
+        .bearer_auth(api_key)
+        .json(&json!({
+            "enabled": true,
+            "bot_id": bot.id,
+            "chat_id": null,
+            "message_thread_id": null,
+            "interval_hours": 24
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_missing_chat.status(), StatusCode::BAD_REQUEST);
+
+    // 2. Save valid configuration
+    let save_resp = h
+        .client
+        .put(h.url("/admin/api/maintenance/telegram-backup"))
+        .bearer_auth(api_key)
+        .json(&json!({
+            "enabled": true,
+            "bot_id": bot.id,
+            "chat_id": -1001234567890_i64,
+            "message_thread_id": 77,
+            "interval_hours": 12
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(save_resp.status(), StatusCode::OK);
+    let saved_json: Value = save_resp.json().await.unwrap();
+    assert_eq!(saved_json["enabled"], true);
+    assert_eq!(saved_json["bot_id"], bot.id);
+    assert_eq!(saved_json["chat_id"], -1001234567890_i64);
+    assert_eq!(saved_json["message_thread_id"], 77);
+    assert_eq!(saved_json["interval_hours"], 12);
+
+    // 3. Trigger immediate backup via POST /admin/api/maintenance/telegram-backup/run
+    let run_resp = h
+        .client
+        .post(h.url("/admin/api/maintenance/telegram-backup/run"))
+        .bearer_auth(api_key)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(run_resp.status(), StatusCode::OK);
+    let run_json: Value = run_resp.json().await.unwrap();
+    assert_eq!(run_json["ok"], true);
+    assert_eq!(run_json["status"], "ok");
+    assert!(run_json["file_size_bytes"].as_u64().unwrap() > 1024);
+
+    // Verify mock upstream received sendDocument with real token, valid SQLite document, chat_id, thread_id, and caption
+    let calls = h.upstream_state.calls.lock().await.clone();
+    let send_doc = calls
+        .iter()
+        .rev()
+        .find(|c| c.api_method.eq_ignore_ascii_case("sendDocument"))
+        .expect("upstream sendDocument call");
+    assert_eq!(send_doc.token, real_token);
+    assert!(send_doc.body_text.contains("chat_id=-1001234567890"));
+    assert!(send_doc.body_text.contains("thread_id=77"));
+    assert!(send_doc.body_text.contains("is_sqlite=true"));
+    assert!(send_doc.body_text.contains("MANGOBOX_MASTER_KEY"));
+
+    // Verify temp_dir has no leftover tg-backup-*.sqlite files
+    let mut dir_entries = std::fs::read_dir(&h.config.temp_dir)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect::<Vec<_>>();
+    dir_entries.retain(|name| name.starts_with("tg-backup-"));
+    assert!(
+        dir_entries.is_empty(),
+        "temporary backup files were not cleaned up: {dir_entries:?}"
+    );
+
+    // Verify GET reflects ok status
+    let get_resp = h
+        .client
+        .get(h.url("/admin/api/maintenance/telegram-backup"))
+        .bearer_auth(api_key)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(get_resp.status(), StatusCode::OK);
+    let get_json: Value = get_resp.json().await.unwrap();
+    assert_eq!(get_json["last_status"], "ok");
+    assert!(get_json["last_run_at"].as_str().is_some());
+
+    // 4. Upstream error containing real_token must be redacted in last_error
+    h.upstream_state.fail_send_document.lock().await.insert(
+        real_token.to_string(),
+        format!("Bad Request: chat not found for {real_token}"),
+    );
+
+    let err_run_resp = h
+        .client
+        .post(h.url("/admin/api/maintenance/telegram-backup/run"))
+        .bearer_auth(api_key)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(err_run_resp.status(), StatusCode::OK);
+    let err_run_json: Value = err_run_resp.json().await.unwrap();
+    assert_eq!(err_run_json["ok"], false);
+    assert_eq!(err_run_json["status"], "error");
+    let err_msg = err_run_json["error"].as_str().unwrap();
+    assert!(
+        !err_msg.contains(real_token),
+        "real token leaked: {err_msg}"
+    );
+    assert!(
+        err_msg.contains("[REDACTED]"),
+        "expected redaction in: {err_msg}"
+    );
+
+    let get_err_json: Value = h
+        .client
+        .get(h.url("/admin/api/maintenance/telegram-backup"))
+        .bearer_auth(api_key)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(get_err_json["last_status"], "error");
+    let stored_err = get_err_json["last_error"].as_str().unwrap();
+    assert!(!stored_err.contains(real_token));
 }

@@ -10,7 +10,7 @@ use axum::Json;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use tokio::sync::{mpsc, RwLock};
+use tokio::sync::{mpsc, Notify, RwLock};
 
 use crate::config::AppConfig;
 
@@ -511,6 +511,53 @@ pub struct CleanupResultDto {
     pub remaining_bytes: u64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TelegramBackupConfigDto {
+    pub enabled: bool,
+    pub bot_id: Option<i64>,
+    pub chat_id: Option<i64>,
+    pub message_thread_id: Option<i64>,
+    pub interval_hours: u32,
+    pub last_run_at: Option<String>,
+    pub last_status: String,
+    pub last_error: String,
+    pub updated_at: String,
+}
+
+impl Default for TelegramBackupConfigDto {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            bot_id: None,
+            chat_id: None,
+            message_thread_id: None,
+            interval_hours: 24,
+            last_run_at: None,
+            last_status: String::new(),
+            last_error: String::new(),
+            updated_at: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct UpdateTelegramBackupRequest {
+    pub enabled: bool,
+    pub bot_id: Option<i64>,
+    pub chat_id: Option<i64>,
+    pub message_thread_id: Option<i64>,
+    pub interval_hours: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TelegramBackupRunResultDto {
+    pub ok: bool,
+    pub status: String,
+    pub error: String,
+    pub sent_at: String,
+    pub file_size_bytes: u64,
+}
+
 #[derive(Debug, Default)]
 pub struct Metrics {
     pub requests_total: AtomicU64,
@@ -578,6 +625,18 @@ pub trait StoreApi: Send + Sync {
     async fn delete_session(&self, token_hash: &str) -> anyhow::Result<()>;
 
     async fn backup_sqlite(&self, dest_path: &Path) -> anyhow::Result<()>;
+
+    async fn get_telegram_backup_config(&self) -> anyhow::Result<TelegramBackupConfigDto>;
+    async fn save_telegram_backup_config(
+        &self,
+        input: UpdateTelegramBackupRequest,
+    ) -> anyhow::Result<TelegramBackupConfigDto>;
+    async fn record_telegram_backup_result(
+        &self,
+        run_at: &str,
+        status: &str,
+        error: &str,
+    ) -> anyhow::Result<()>;
 }
 
 #[async_trait]
@@ -620,6 +679,7 @@ pub struct AppState {
     pub metrics: Arc<Metrics>,
     pub supervisor_status: Arc<RwLock<SupervisorStatus>>,
     pub audit_tx: mpsc::Sender<NewAuditLog>,
+    pub backup_notify: Arc<Notify>,
     pub started_at: DateTime<Utc>,
 }
 

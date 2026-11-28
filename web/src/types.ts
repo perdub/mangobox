@@ -169,6 +169,34 @@ export interface CleanupResultDto {
   remaining_bytes: number;
 }
 
+export interface TelegramBackupConfigDto {
+  enabled: boolean;
+  bot_id: number | null;
+  chat_id: number | null;
+  message_thread_id: number | null;
+  interval_hours: number;
+  last_run_at: string | null;
+  last_status: string;
+  last_error: string;
+  updated_at: string;
+}
+
+export interface UpdateTelegramBackupRequest {
+  enabled: boolean;
+  bot_id: number | null;
+  chat_id: number | null;
+  message_thread_id: number | null;
+  interval_hours: number;
+}
+
+export interface TelegramBackupRunResultDto {
+  ok: boolean;
+  status: string;
+  error: string;
+  sent_at: string;
+  file_size_bytes: number;
+}
+
 export type NavTab =
   | 'dashboard'
   | 'bots'

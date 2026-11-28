@@ -366,11 +366,42 @@ export interface Translations {
     metricsDesc: string;
     openMetrics: string;
     docsTitle: string;
+    tgBackup: {
+      title: string;
+      subtitle: string;
+      badgeEnabled: string;
+      badgeDisabled: string;
+      enabledLabel: string;
+      botLabel: string;
+      selectBotPlaceholder: string;
+      chatIdLabel: string;
+      chatIdHint: string;
+      threadIdLabel: string;
+      threadIdHint: string;
+      intervalLabel: string;
+      intervalHint: string;
+      saveButton: string;
+      savingButton: string;
+      runNowButton: string;
+      runningNowButton: string;
+      lastRunLabel: string;
+      neverRun: string;
+      statusOk: string;
+      statusError: string;
+      hint: string;
+    };
     toasts: {
       cleanupDone: (files: number, bytes: string) => string;
       cleanupFailed: string;
       backupDownloaded: (filename: string) => string;
       backupFailed: string;
+      tgBackupLoadFailed: string;
+      tgBackupInvalidChatId: string;
+      tgBackupInvalidThreadId: string;
+      tgBackupSaved: string;
+      tgBackupSaveFailed: string;
+      tgBackupSent: (bytes: string) => string;
+      tgBackupRunFailed: (err: string) => string;
     };
   };
 }
@@ -761,11 +792,43 @@ const EN: Translations = {
       'Scrape endpoint exposing request counters, rate-limit drops, update dispatch counts, webhook delivery status, and supervisor restarts.',
     openMetrics: 'Open /metrics',
     docsTitle: 'Telegram Bot API Reference Links',
+    tgBackup: {
+      title: 'Auto-Backup to Telegram',
+      subtitle:
+        'Periodically send a consistent SQLite snapshot (VACUUM INTO) as a document to a Telegram channel or chat.',
+      badgeEnabled: 'Scheduled',
+      badgeDisabled: 'Off',
+      enabledLabel: 'Enable scheduled Telegram backups',
+      botLabel: 'Sender Bot',
+      selectBotPlaceholder: 'Select a bot…',
+      chatIdLabel: 'Chat / Channel ID',
+      chatIdHint: 'e.g. -1001234567890',
+      threadIdLabel: 'Topic / Thread ID (optional)',
+      threadIdHint: 'Supergroup forum topic ID',
+      intervalLabel: 'Interval (hours)',
+      intervalHint: 'Minimum 1 hour',
+      saveButton: 'Save Settings',
+      savingButton: 'Saving…',
+      runNowButton: 'Send Backup Now',
+      runningNowButton: 'Sending…',
+      lastRunLabel: 'Last backup:',
+      neverRun: 'Never sent yet',
+      statusOk: 'ok',
+      statusError: 'error',
+      hint: 'Add the selected bot to the target channel/chat with permission to send messages, and keep MANGOBOX_MASTER_KEY backed up separately — it is required to decrypt stored bot tokens on restore.',
+    },
     toasts: {
       cleanupDone: (files, bytes) => `Janitor removed ${files} files (${bytes} freed).`,
       cleanupFailed: 'Cleanup failed.',
       backupDownloaded: (filename) => `Downloaded SQLite backup: ${filename}`,
       backupFailed: 'Backup download failed.',
+      tgBackupLoadFailed: 'Failed to load Telegram backup settings.',
+      tgBackupInvalidChatId: 'Enter a valid numeric Chat / Channel ID (e.g. -1001234567890).',
+      tgBackupInvalidThreadId: 'Topic / Thread ID must be an integer.',
+      tgBackupSaved: 'Telegram auto-backup settings saved.',
+      tgBackupSaveFailed: 'Failed to save Telegram backup settings.',
+      tgBackupSent: (bytes) => `SQLite backup sent to Telegram (${bytes}).`,
+      tgBackupRunFailed: (err) => `Telegram backup failed: ${err}`,
     },
   },
 };
@@ -1150,12 +1213,44 @@ const RU: Translations = {
       'Эндпоинт для сбора метрик: счётчики запросов, отбросы по rate-limit, статистика доставки апдейтов и вебхуков, перезапуски супервизора.',
     openMetrics: 'Открыть /metrics',
     docsTitle: 'Справочные ссылки Telegram Bot API',
+    tgBackup: {
+      title: 'Автобэкап в Telegram',
+      subtitle:
+        'Периодическая отправка консистентного снимка SQLite (VACUUM INTO) документом в Telegram-канал или чат.',
+      badgeEnabled: 'По расписанию',
+      badgeDisabled: 'Выкл',
+      enabledLabel: 'Включить автобэкап в Telegram',
+      botLabel: 'Бот для отправки',
+      selectBotPlaceholder: 'Выберите бота…',
+      chatIdLabel: 'Chat / Channel ID',
+      chatIdHint: 'например, -1001234567890',
+      threadIdLabel: 'Topic / Thread ID (опционально)',
+      threadIdHint: 'ID топика в супергруппе',
+      intervalLabel: 'Интервал (часы)',
+      intervalHint: 'Минимум 1 час',
+      saveButton: 'Сохранить',
+      savingButton: 'Сохранение…',
+      runNowButton: 'Отправить бэкап сейчас',
+      runningNowButton: 'Отправка…',
+      lastRunLabel: 'Последний запуск:',
+      neverRun: 'Ещё не отправлялся',
+      statusOk: 'ok',
+      statusError: 'ошибка',
+      hint: 'Бот должен быть добавлен в целевой канал/чат с правом отправки сообщений. Для расшифровки токенов ботов при восстановлении из бэкапа обязательно понадобится MANGOBOX_MASTER_KEY.',
+    },
     toasts: {
       cleanupDone: (files, bytes) =>
         `Janitor удалил ${files} ${pluralRu(files, 'файл', 'файла', 'файлов')} (освобождено ${bytes}).`,
       cleanupFailed: 'Не удалось выполнить очистку.',
       backupDownloaded: (filename) => `Скачан бэкап SQLite: ${filename}`,
       backupFailed: 'Не удалось скачать резервную копию.',
+      tgBackupLoadFailed: 'Не удалось загрузить настройки автобэкапа в Telegram.',
+      tgBackupInvalidChatId: 'Укажите корректный числовой Chat / Channel ID (например -1001234567890).',
+      tgBackupInvalidThreadId: 'Topic / Thread ID должен быть целым числом.',
+      tgBackupSaved: 'Настройки автобэкапа в Telegram сохранены.',
+      tgBackupSaveFailed: 'Не удалось сохранить настройки автобэкапа.',
+      tgBackupSent: (bytes) => `Бэкап SQLite отправлен в Telegram (${bytes}).`,
+      tgBackupRunFailed: (err) => `Ошибка отправки бэкапа: ${err}`,
     },
   },
 };

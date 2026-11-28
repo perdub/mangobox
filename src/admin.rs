@@ -14,6 +14,7 @@ use rust_embed::RustEmbed;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
+use crate::backup;
 use crate::config::CookieSecureMode;
 use crate::crypto::{constant_time_eq, generate_random_secret, verify_password};
 use crate::ingress::sync_upstream_webhook;
@@ -22,7 +23,7 @@ use crate::models::{
     sha256_hex, AdminStatusDto, AppState, AuditLogQuery, BotPublicDto, CreateBotInput,
     CreateBotRequest, CreateTokenInput, CreateTokenRequest, CreatedTokenDto, IngressMode,
     LoginRequest, ReplayUpdateRequest, TokenPublicDto, UpdateBotPatch, UpdateBotRequest,
-    UpdateMode, UpdateTokenPatch,
+    UpdateMode, UpdateTelegramBackupRequest, UpdateTokenPatch,
 };
 use crate::redact::redact_tokens;
 
@@ -139,6 +140,14 @@ pub fn admin_router_with_cloud_url(state: AppState, cloud_api_url: String) -> Ro
         .route("/audit", get(handle_list_audit))
         .route("/maintenance/cleanup", post(handle_cleanup))
         .route("/maintenance/backup", get(handle_backup))
+        .route(
+            "/maintenance/telegram-backup",
+            get(handle_get_telegram_backup).put(handle_put_telegram_backup),
+        )
+        .route(
+            "/maintenance/telegram-backup/run",
+            post(handle_run_telegram_backup),
+        )
         .layer(middleware::from_fn_with_state(
             admin_state.clone(),
             require_admin_auth,
@@ -775,6 +784,102 @@ async fn handle_backup(State(state): State<AdminState>) -> Response {
             format!("Failed to read backup file: {err}"),
         ),
     }
+}
+
+async fn handle_get_telegram_backup(State(state): State<AdminState>) -> Response {
+    match state.app.store.get_telegram_backup_config().await {
+        Ok(cfg) => Json(cfg).into_response(),
+        Err(err) => json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Failed to load telegram backup config: {err}"),
+        ),
+    }
+}
+
+async fn handle_put_telegram_backup(
+    State(state): State<AdminState>,
+    Json(req): Json<UpdateTelegramBackupRequest>,
+) -> Response {
+    if req.interval_hours < 1 {
+        return json_error(StatusCode::BAD_REQUEST, "interval_hours must be at least 1");
+    }
+
+    if req.enabled {
+        let Some(bot_id) = req.bot_id else {
+            return json_error(
+                StatusCode::BAD_REQUEST,
+                "bot_id is required when Telegram backup is enabled",
+            );
+        };
+        if req.chat_id.is_none() {
+            return json_error(
+                StatusCode::BAD_REQUEST,
+                "chat_id is required when Telegram backup is enabled",
+            );
+        }
+        let bot_exists = state
+            .app
+            .store
+            .cache()
+            .read()
+            .await
+            .bots_by_id
+            .contains_key(&bot_id);
+        if !bot_exists {
+            return json_error(
+                StatusCode::BAD_REQUEST,
+                format!("Bot #{bot_id} does not exist"),
+            );
+        }
+    } else if let Some(bot_id) = req.bot_id {
+        let bot_exists = state
+            .app
+            .store
+            .cache()
+            .read()
+            .await
+            .bots_by_id
+            .contains_key(&bot_id);
+        if !bot_exists {
+            return json_error(
+                StatusCode::BAD_REQUEST,
+                format!("Bot #{bot_id} does not exist"),
+            );
+        }
+    }
+
+    match state.app.store.save_telegram_backup_config(req).await {
+        Ok(cfg) => {
+            state.app.backup_notify.notify_waiters();
+            Json(cfg).into_response()
+        }
+        Err(err) => json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Failed to save telegram backup config: {err}"),
+        ),
+    }
+}
+
+async fn handle_run_telegram_backup(State(state): State<AdminState>) -> Response {
+    let cfg = match state.app.store.get_telegram_backup_config().await {
+        Ok(c) => c,
+        Err(err) => {
+            return json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("Failed to load telegram backup config: {err}"),
+            )
+        }
+    };
+
+    if cfg.bot_id.is_none() || cfg.chat_id.is_none() {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "Configure bot_id and chat_id before running a Telegram backup",
+        );
+    }
+
+    let result = backup::send_telegram_backup(&state.app, Some(cfg)).await;
+    Json(result).into_response()
 }
 
 async fn handle_ui_index() -> Response {

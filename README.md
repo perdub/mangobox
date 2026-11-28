@@ -36,6 +36,8 @@ MangoBox sits between your bot applications and Telegram by wrapping the officia
 
 ## Quick Start
 
+### Option 1: Docker Compose (Recommended)
+
 1. **Create `.env` from the example file**:
 
    ```bash
@@ -51,19 +53,41 @@ MangoBox sits between your bot applications and Telegram by wrapping the officia
    MANGOBOX_ADMIN_PASSWORD=change-me-strong-password
    ```
 
-3. **Start MangoBox**:
+3. **Start MangoBox** (uses the included hardened `docker-compose.yml` or `ghcr.io/perdub/mangobox:main`):
 
    ```bash
    docker compose up -d
    ```
 
-4. **Open the Admin UI**:
-   - Visit `http://localhost:8080/admin/`
-   - If you did not set `MANGOBOX_ADMIN_PASSWORD`, retrieve the generated password from logs:
-     ```bash
-     docker compose logs mangobox | grep "Generated initial admin credentials"
-     ```
-   - Register your bot in the **Bots** tab and issue one or more scoped **Virtual Tokens** in the **Tokens** tab.
+### Option 2: Single `docker run` Command
+
+```bash
+docker run -d \
+  --name mangobox \
+  --restart unless-stopped \
+  --read-only \
+  --cap-drop=ALL \
+  --security-opt=no-new-privileges:true \
+  --tmpfs /tmp:rw,noexec,nosuid,size=256m \
+  --tmpfs /tmp/telegram-bot-api:rw,noexec,nosuid,uid=101,gid=101,size=512m \
+  -v mangobox_data:/data \
+  -p 8080:8080 \
+  -e TELEGRAM_API_ID=12345678 \
+  -e TELEGRAM_API_HASH=0123456789abcdef0123456789abcdef \
+  -e MANGOBOX_ADMIN_PASSWORD=change-me-strong-password \
+  ghcr.io/perdub/mangobox:main
+```
+
+> **Note:** Only port `8080` needs to be exposed (`8081` is used internally on `127.0.0.1` by `telegram-bot-api`). If accessing the Admin UI over plain HTTP (e.g. local LAN without TLS), set `-e MANGOBOX_COOKIE_SECURE=false` or access via `http://localhost:8080/admin/`.
+
+### Opening the Admin UI
+
+- Visit `http://localhost:8080/admin/` (supports **EN | RU** language switching).
+- If you did not set `MANGOBOX_ADMIN_PASSWORD`, retrieve the generated password from logs:
+  ```bash
+  docker logs mangobox | grep "Generated initial admin credentials"
+  ```
+- Register your bot in the **Bots** tab and issue one or more scoped **Virtual Tokens** in the **Tokens** tab.
 
 ---
 
@@ -209,6 +233,11 @@ Every environment variable supports Docker Secrets via `<NAME>_FILE` (for exampl
 | `MANGOBOX_JANITOR_INTERVAL_MINS` | `30` | Disk janitor sweep interval in minutes. |
 | `MANGOBOX_AUDIT_MAX_ROWS` | `5000` | Maximum number of rows retained in SQLite `audit_logs`. |
 | `MANGOBOX_BOOTSTRAP_BOTS` | *(unset)* | Optional JSON array `[{"name":"...","token":"...","ingress_mode":"managed_polling"}]` registered on startup. |
+| `MANGOBOX_BACKUP_TG_ENABLED` | `false` | Enable scheduled SQLite backups sent as a document to Telegram. |
+| `MANGOBOX_BACKUP_TG_BOT_ID` | *(unset)* | Bot `id` or `tg_bot_id` used to send scheduled SQLite backups. |
+| `MANGOBOX_BACKUP_TG_CHAT_ID` | *(unset)* | Target Telegram channel/chat ID (e.g. `-1001234567890`) for backups. |
+| `MANGOBOX_BACKUP_TG_THREAD_ID` | *(unset)* | Optional supergroup forum topic (`message_thread_id`) for backups. |
+| `MANGOBOX_BACKUP_TG_INTERVAL_HOURS` | `24` | Scheduled Telegram backup interval in hours (`>= 1`). |
 
 ---
 

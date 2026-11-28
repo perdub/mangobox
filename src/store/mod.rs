@@ -14,8 +14,9 @@ use crate::config::AppConfig;
 use crate::crypto::{generate_virtual_token, MasterCipher};
 use crate::models::{
     mask_token, now_iso, sha256_hex, AuditLogQuery, AuditLogRow, BotRuntime, CreateBotInput,
-    CreateTokenInput, GatewayCache, IngressMode, Metrics, NewAuditLog, StoreApi, UpdateBotPatch,
-    UpdateMode, UpdateTokenPatch, VirtualTokenRecord, VirtualWebhookPatch,
+    CreateTokenInput, GatewayCache, IngressMode, Metrics, NewAuditLog, StoreApi,
+    TelegramBackupConfigDto, UpdateBotPatch, UpdateMode, UpdateTelegramBackupRequest,
+    UpdateTokenPatch, VirtualTokenRecord, VirtualWebhookPatch,
 };
 
 const AUDIT_CHANNEL_CAPACITY: usize = 1024;
@@ -834,6 +835,93 @@ impl StoreApi for SqliteStore {
             .bind(dest_str)
             .execute(&self.pool)
             .await?;
+        Ok(())
+    }
+
+    async fn get_telegram_backup_config(&self) -> Result<TelegramBackupConfigDto> {
+        let row = sqlx::query(
+            "SELECT enabled, bot_id, chat_id, message_thread_id, interval_hours,
+                    last_run_at, last_status, last_error, updated_at
+             FROM telegram_backup_config WHERE id = 1",
+        )
+        .fetch_optional(&self.pool)
+        .await?;
+
+        match row {
+            Some(r) => {
+                let enabled_int: i64 = r.try_get("enabled")?;
+                let interval_raw: i64 = r.try_get("interval_hours")?;
+                Ok(TelegramBackupConfigDto {
+                    enabled: enabled_int != 0,
+                    bot_id: r.try_get("bot_id")?,
+                    chat_id: r.try_get("chat_id")?,
+                    message_thread_id: r.try_get("message_thread_id")?,
+                    interval_hours: u32::try_from(interval_raw.max(1)).unwrap_or(24),
+                    last_run_at: r.try_get("last_run_at")?,
+                    last_status: r.try_get("last_status")?,
+                    last_error: r.try_get("last_error")?,
+                    updated_at: r.try_get("updated_at")?,
+                })
+            }
+            None => Ok(TelegramBackupConfigDto::default()),
+        }
+    }
+
+    async fn save_telegram_backup_config(
+        &self,
+        input: UpdateTelegramBackupRequest,
+    ) -> Result<TelegramBackupConfigDto> {
+        let now = now_iso();
+        let interval = i64::from(input.interval_hours.max(1));
+        sqlx::query(
+            "INSERT INTO telegram_backup_config (
+                 id, enabled, bot_id, chat_id, message_thread_id, interval_hours,
+                 last_run_at, last_status, last_error, updated_at
+             ) VALUES (1, ?, ?, ?, ?, ?, NULL, '', '', ?)
+             ON CONFLICT(id) DO UPDATE SET
+                 enabled = excluded.enabled,
+                 bot_id = excluded.bot_id,
+                 chat_id = excluded.chat_id,
+                 message_thread_id = excluded.message_thread_id,
+                 interval_hours = excluded.interval_hours,
+                 updated_at = excluded.updated_at",
+        )
+        .bind(if input.enabled { 1_i64 } else { 0_i64 })
+        .bind(input.bot_id)
+        .bind(input.chat_id)
+        .bind(input.message_thread_id)
+        .bind(interval)
+        .bind(&now)
+        .execute(&self.pool)
+        .await?;
+
+        self.get_telegram_backup_config().await
+    }
+
+    async fn record_telegram_backup_result(
+        &self,
+        run_at: &str,
+        status: &str,
+        error: &str,
+    ) -> Result<()> {
+        let now = now_iso();
+        sqlx::query(
+            "INSERT INTO telegram_backup_config (
+                 id, enabled, bot_id, chat_id, message_thread_id, interval_hours,
+                 last_run_at, last_status, last_error, updated_at
+             ) VALUES (1, 0, NULL, NULL, NULL, 24, ?, ?, ?, ?)
+             ON CONFLICT(id) DO UPDATE SET
+                 last_run_at = excluded.last_run_at,
+                 last_status = excluded.last_status,
+                 last_error = excluded.last_error,
+                 updated_at = excluded.updated_at",
+        )
+        .bind(run_at)
+        .bind(status)
+        .bind(error)
+        .bind(&now)
+        .execute(&self.pool)
+        .await?;
         Ok(())
     }
 }

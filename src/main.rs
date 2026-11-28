@@ -6,11 +6,12 @@ use anyhow::{Context, Result};
 use axum::Router;
 use chrono::Utc;
 use tokio::net::TcpListener;
-use tokio::sync::{watch, RwLock};
+use tokio::sync::{watch, Notify, RwLock};
 use tower_http::trace::TraceLayer;
 use tracing_subscriber::EnvFilter;
 
 use mangobox::admin::{admin_router, fetch_get_me, health_router, is_valid_tg_token_format};
+use mangobox::backup;
 use mangobox::config::{AppConfig, LogFormat};
 use mangobox::crypto::{generate_random_secret, hash_password, MasterCipher};
 use mangobox::ingress::{ingress_router, UpdateRouter};
@@ -18,6 +19,7 @@ use mangobox::janitor;
 use mangobox::metrics::metrics_router;
 use mangobox::models::{
     AppState, CreateBotInput, Metrics, StoreApi, SupervisorStatus, UpdateRouterApi,
+    UpdateTelegramBackupRequest,
 };
 use mangobox::proxy;
 use mangobox::store::SqliteStore;
@@ -68,6 +70,8 @@ async fn main() -> Result<()> {
     );
     let update_router: Arc<dyn UpdateRouterApi> = update_router_impl.clone();
 
+    let backup_notify = Arc::new(Notify::new());
+
     let state = AppState {
         config: config.clone(),
         store: store.clone(),
@@ -76,6 +80,7 @@ async fn main() -> Result<()> {
         metrics,
         supervisor_status: supervisor_status.clone(),
         audit_tx,
+        backup_notify: backup_notify.clone(),
         started_at: Utc::now(),
     };
 
@@ -94,6 +99,8 @@ async fn main() -> Result<()> {
     }
 
     bootstrap_bots(&config, store.as_ref(), &http_client).await;
+    sync_telegram_backup_from_env(&config, store.as_ref()).await;
+    backup::spawn_telegram_backup_scheduler(state.clone(), backup_notify, shutdown_rx.clone());
 
     if let Err(err) = update_router.sync_all_bots().await {
         tracing::warn!(error = %err, "Initial bot ingress synchronization completed with warnings");
@@ -290,6 +297,50 @@ async fn bootstrap_bots(config: &AppConfig, store: &dyn StoreApi, http_client: &
         } else {
             tracing::info!(name = %entry.name, tg_bot_id, "Bootstrapped bot from MANGOBOX_BOOTSTRAP_BOTS");
         }
+    }
+}
+
+async fn sync_telegram_backup_from_env(config: &AppConfig, store: &dyn StoreApi) {
+    let (Some(raw_bot_ref), Some(chat_id)) = (config.backup_tg_bot_id, config.backup_tg_chat_id)
+    else {
+        return;
+    };
+
+    let resolved_bot_id = {
+        let cache = store.cache().read().await;
+        if cache.bots_by_id.contains_key(&raw_bot_ref) {
+            Some(raw_bot_ref)
+        } else {
+            cache.bot_id_by_tg_id.get(&raw_bot_ref).copied()
+        }
+    };
+
+    let Some(bot_id) = resolved_bot_id else {
+        tracing::warn!(
+            backup_tg_bot_id = raw_bot_ref,
+            "MANGOBOX_BACKUP_TG_BOT_ID did not match any bot by id or tg_bot_id; skipping ENV backup sync"
+        );
+        return;
+    };
+
+    let input = UpdateTelegramBackupRequest {
+        enabled: config.backup_tg_enabled,
+        bot_id: Some(bot_id),
+        chat_id: Some(chat_id),
+        message_thread_id: config.backup_tg_thread_id,
+        interval_hours: config.backup_tg_interval_hours.max(1),
+    };
+
+    if let Err(err) = store.save_telegram_backup_config(input).await {
+        tracing::warn!(error = %err, "Failed to sync MANGOBOX_BACKUP_TG_* settings to SQLite");
+    } else {
+        tracing::info!(
+            enabled = config.backup_tg_enabled,
+            bot_id,
+            chat_id,
+            interval_hours = config.backup_tg_interval_hours.max(1),
+            "Synchronized Telegram SQLite backup settings from ENV"
+        );
     }
 }
 

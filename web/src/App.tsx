@@ -288,6 +288,7 @@ export function App() {
 
           {activeTab === 'maintenance' && (
             <MaintenanceTab
+              bots={bots}
               status={status}
               onReloadStatus={loadCoreData}
               onNotify={notify}
