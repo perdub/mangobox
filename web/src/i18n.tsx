@@ -42,6 +42,9 @@ export interface Translations {
     none: string;
     loading: string;
     language: string;
+    themeLabel: string;
+    lightTheme: string;
+    darkTheme: string;
   };
   login: {
     adminBadge: string;
@@ -63,6 +66,7 @@ export interface Translations {
       dashboard: string;
       bots: string;
       tokens: string;
+      security: string;
       updates: string;
       audit: string;
       maintenance: string;
@@ -77,6 +81,12 @@ export interface Translations {
   dashboard: {
     title: string;
     subtitle: string;
+    liveSse: string;
+    livePolling: string;
+    liveReconnecting: string;
+    reqPerSec: (rate: string) => string;
+    liveTelemetry: string;
+    totalTraffic: string;
     uptime: string;
     botsCount: (n: number) => string;
     tokensCount: (n: number) => string;
@@ -260,6 +270,13 @@ export interface Translations {
       webhookSecretHint: string;
       webhookSecretPlaceholder: string;
       webhookAllowedUpdates: string;
+      securitySection: string;
+      allowedIps: string;
+      allowedIpsHint: string;
+      allowedAsns: string;
+      allowedAsnsHint: string;
+      autoBlockBlacklist: string;
+      autoBlockBlacklistHint: string;
     };
     toasts: {
       selectBotFirst: string;
@@ -337,6 +354,7 @@ export interface Translations {
     headers: {
       timestamp: string;
       botToken: string;
+      client: string;
       method: string;
       status: string;
       decision: string;
@@ -345,6 +363,56 @@ export interface Translations {
     };
     msUnit: string;
     loadFailed: string;
+  };
+  security: {
+    title: string;
+    subtitle: string;
+    downloadPdf: string;
+    downloadingPdf: string;
+    sendPdfNow: string;
+    sendingPdf: string;
+    pdfDownloaded: (name: string) => string;
+    pdfSentOk: (bytes: string) => string;
+    pdfSendFailed: string;
+    summaryTotal: string;
+    summaryBlocked: string;
+    summaryAutoDisabled: string;
+    summaryHosts: string;
+    hostsTitle: string;
+    hostsSubtitle: string;
+    allRoles: string;
+    roleApiClient: string;
+    roleUpdateSender: string;
+    roleWebhookTarget: string;
+    hostsEmpty: string;
+    colIpHost: string;
+    colAsnCountry: string;
+    colRole: string;
+    colLastActivity: string;
+    colCount: string;
+    topBotsTitle: string;
+    topTokensTitle: string;
+    topDestinationsTitle: string;
+    blockedBadge: (n: number) => string;
+    configTitle: string;
+    configSubtitle: string;
+    alertsEnabled: string;
+    dailyReportEnabled: string;
+    botLabel: string;
+    inheritBackup: string;
+    chatIdLabel: string;
+    threadIdLabel: string;
+    reportHourLabel: string;
+    saveConfig: string;
+    savingConfig: string;
+    configSaved: string;
+    configSaveFailed: string;
+    lastReportLabel: string;
+    neverReported: string;
+    statusOk: string;
+    statusError: string;
+    tokenStatusActive: string;
+    tokenStatusBlocked: string;
   };
   maintenance: {
     title: string;
@@ -434,6 +502,9 @@ const EN: Translations = {
     none: 'none',
     loading: 'Loading',
     language: 'Language',
+    themeLabel: 'Theme',
+    lightTheme: 'Light',
+    darkTheme: 'Dark',
   },
   login: {
     adminBadge: 'Admin',
@@ -455,6 +526,7 @@ const EN: Translations = {
       dashboard: 'Dashboard',
       bots: 'Bots',
       tokens: 'Tokens & Routing',
+      security: 'Security & Reports',
       updates: 'Live Updates',
       audit: 'Audit Log',
       maintenance: 'Maintenance',
@@ -468,7 +540,13 @@ const EN: Translations = {
   },
   dashboard: {
     title: 'Gateway Overview',
-    subtitle: 'Real-time process health, API traffic counters, and upstream cache usage',
+    subtitle: 'Live process health, API traffic counters, and upstream cache usage',
+    liveSse: 'Live stream (SSE)',
+    livePolling: 'Polling (2s)',
+    liveReconnecting: 'Reconnecting',
+    reqPerSec: (rate) => `${rate} req/s`,
+    liveTelemetry: 'Live Gateway Telemetry',
+    totalTraffic: 'Traffic Breakdown',
     uptime: 'Gateway Uptime',
     botsCount: (n) => (n === 1 ? 'bot' : 'bots'),
     tokensCount: (n) => (n === 1 ? 'token' : 'tokens'),
@@ -678,6 +756,13 @@ const EN: Translations = {
       webhookSecretHint: 'Leave blank to keep existing',
       webhookSecretPlaceholder: 'Leave blank to keep unchanged',
       webhookAllowedUpdates: 'Allowed Updates (comma-separated)',
+      securitySection: 'IP / ASN Firewall & Blacklist Lockdown',
+      allowedIps: 'Allowed Client IPs / CIDRs',
+      allowedIpsHint: 'e.g. 203.0.113.0/24, 10.0.0.5 (empty = allow all)',
+      allowedAsns: 'Allowed ASNs',
+      allowedAsnsHint: 'e.g. AS13335, 24940 (empty = allow all)',
+      autoBlockBlacklist: 'Auto-disable token on blacklisted event',
+      autoBlockBlacklistHint: 'Immediately lock token and alert Telegram if a blacklisted method or unauthorized webhook control is called',
     },
     toasts: {
       selectBotFirst: 'Select a bot first.',
@@ -695,7 +780,7 @@ const EN: Translations = {
     rotatedTitle: (name) => `Virtual Token Rotated: ${name}`,
     createdTitle: (name) => `Virtual Token Created: ${name}`,
     subtitle:
-      'Copy this token now — MangoBox stores only its SHA-256 hash and cannot display it again.',
+      'Copy this token now. MangoBox stores only its SHA-256 hash and cannot display it again.',
     warningLead: 'One-time reveal:',
     warningBody: 'Save this token in your service secret store before closing this dialog.',
     virtualToken: 'Virtual Token',
@@ -760,6 +845,7 @@ const EN: Translations = {
     headers: {
       timestamp: 'Timestamp',
       botToken: 'Bot / Token',
+      client: 'Client IP / Host / ASN',
       method: 'Method',
       status: 'Status',
       decision: 'Decision',
@@ -768,6 +854,56 @@ const EN: Translations = {
     },
     msUnit: 'ms',
     loadFailed: 'Failed to load audit log.',
+  },
+  security: {
+    title: 'Security, Hosts & Daily PDF Reports',
+    subtitle: 'Observed caller IPs/hostnames/ASNs, update senders, and 24-hour PDF activity digests',
+    downloadPdf: 'Download 24h PDF',
+    downloadingPdf: 'Generating PDF...',
+    sendPdfNow: 'Send PDF to Telegram',
+    sendingPdf: 'Sending PDF...',
+    pdfDownloaded: (name) => `Downloaded PDF report: ${name}`,
+    pdfSentOk: (bytes) => `Sent 24h PDF report to Telegram (${bytes}).`,
+    pdfSendFailed: 'Failed to send daily PDF report.',
+    summaryTotal: '24h Requests',
+    summaryBlocked: '24h Denied / Blocked',
+    summaryAutoDisabled: 'Auto-Disabled Keys',
+    summaryHosts: 'Observed Hosts',
+    hostsTitle: 'Observed IPs, Hostnames & ASNs',
+    hostsSubtitle: 'Real client IPs (Cloudflare / proxy aware), inbound webhook senders, and webhook delivery targets',
+    allRoles: 'All Roles',
+    roleApiClient: 'API Clients',
+    roleUpdateSender: 'Update Senders',
+    roleWebhookTarget: 'Webhook Targets',
+    hostsEmpty: 'No client IPs or hosts recorded yet.',
+    colIpHost: 'IP / Hostname',
+    colAsnCountry: 'ASN / Country',
+    colRole: 'Role',
+    colLastActivity: 'Last Method / Target',
+    colCount: 'Reqs / Blocked',
+    topBotsTitle: '24h Activity by Bot',
+    topTokensTitle: '24h Activity by Virtual Token',
+    topDestinationsTitle: 'Top Called Methods & Targets',
+    blockedBadge: (n) => `${n} blocked`,
+    configTitle: 'Security Alerts & Daily PDF Schedule',
+    configSubtitle: 'Send instant Telegram alerts on token lockdown or IP/ASN block, plus a daily 24h PDF summary',
+    alertsEnabled: 'Send instant Telegram alerts on token lockdown / IP block',
+    dailyReportEnabled: 'Enable daily 24h PDF report to Telegram',
+    botLabel: 'Delivery Bot (optional override)',
+    inheritBackup: 'Use Telegram Backup bot / chat',
+    chatIdLabel: 'Chat / Channel ID (optional override)',
+    threadIdLabel: 'Topic / Thread ID (optional)',
+    reportHourLabel: 'Daily Send Hour (UTC, 0-23)',
+    saveConfig: 'Save Security Settings',
+    savingConfig: 'Saving...',
+    configSaved: 'Security & report settings saved.',
+    configSaveFailed: 'Failed to save security settings.',
+    lastReportLabel: 'Last PDF report:',
+    neverReported: 'Never sent yet',
+    statusOk: 'ok',
+    statusError: 'error',
+    tokenStatusActive: 'Active',
+    tokenStatusBlocked: 'Blocked',
   },
   maintenance: {
     title: 'Maintenance & Operations',
@@ -815,7 +951,7 @@ const EN: Translations = {
       neverRun: 'Never sent yet',
       statusOk: 'ok',
       statusError: 'error',
-      hint: 'Add the selected bot to the target channel/chat with permission to send messages, and keep MANGOBOX_MASTER_KEY backed up separately — it is required to decrypt stored bot tokens on restore.',
+      hint: 'Add the selected bot to the target channel/chat with permission to send messages, and keep MANGOBOX_MASTER_KEY backed up separately (it is required to decrypt stored bot tokens on restore).',
     },
     toasts: {
       cleanupDone: (files, bytes) => `Janitor removed ${files} files (${bytes} freed).`,
@@ -852,6 +988,9 @@ const RU: Translations = {
     none: 'нет',
     loading: 'Загрузка',
     language: 'Язык',
+    themeLabel: 'Тема',
+    lightTheme: 'Светлая',
+    darkTheme: 'Тёмная',
   },
   login: {
     adminBadge: 'Админ',
@@ -873,6 +1012,7 @@ const RU: Translations = {
       dashboard: 'Дашборд',
       bots: 'Боты',
       tokens: 'Токены и роутинг',
+      security: 'Безопасность и отчёты',
       updates: 'Живые апдейты',
       audit: 'Журнал аудита',
       maintenance: 'Обслуживание',
@@ -887,6 +1027,12 @@ const RU: Translations = {
   dashboard: {
     title: 'Обзор шлюза',
     subtitle: 'Состояние процессов, счётчики трафика API и использование кэша в реальном времени',
+    liveSse: 'Поток (SSE)',
+    livePolling: 'Опрос (2с)',
+    liveReconnecting: 'Переподключение',
+    reqPerSec: (rate) => `${rate} запр/с`,
+    liveTelemetry: 'Телеметрия шлюза в реальном времени',
+    totalTraffic: 'Структура трафика',
     uptime: 'Время работы шлюза',
     botsCount: (n) => pluralRu(n, 'бот', 'бота', 'ботов'),
     tokensCount: (n) => pluralRu(n, 'токен', 'токена', 'токенов'),
@@ -1099,6 +1245,13 @@ const RU: Translations = {
       webhookSecretHint: 'Оставьте пустым, чтобы сохранить текущий',
       webhookSecretPlaceholder: 'Оставьте пустым, чтобы не менять',
       webhookAllowedUpdates: 'Разрешённые апдейты (через запятую)',
+      securitySection: 'Фильтр IP / ASN и автоблокировка',
+      allowedIps: 'Разрешённые IP / CIDR',
+      allowedIpsHint: 'напр. 203.0.113.0/24, 10.0.0.5 (пусто = все IP)',
+      allowedAsns: 'Разрешённые ASN',
+      allowedAsnsHint: 'напр. AS13335, 24940 (пусто = все ASN)',
+      autoBlockBlacklist: 'Автоблокировка токена при событии из чёрного списка',
+      autoBlockBlacklistHint: 'Мгновенно отключает токен и шлёт уведомление в Telegram при вызове запрещённого метода или чужого setWebhook',
     },
     toasts: {
       selectBotFirst: 'Сначала выберите бота.',
@@ -1116,7 +1269,7 @@ const RU: Translations = {
     rotatedTitle: (name) => `Токен перевыпущен: ${name}`,
     createdTitle: (name) => `Виртуальный токен создан: ${name}`,
     subtitle:
-      'Скопируйте токен сейчас — MangoBox хранит только его SHA-256 хэш и не сможет показать его снова.',
+      'Скопируйте токен сейчас. MangoBox хранит только его SHA-256 хэш и не сможет показать его снова.',
     warningLead: 'Однократный показ:',
     warningBody: 'Сохраните этот токен в хранилище секретов вашего сервиса перед закрытием окна.',
     virtualToken: 'Виртуальный токен',
@@ -1181,6 +1334,7 @@ const RU: Translations = {
     headers: {
       timestamp: 'Время',
       botToken: 'Бот / Токен',
+      client: 'IP / Хост / ASN',
       method: 'Метод',
       status: 'Статус',
       decision: 'Решение',
@@ -1189,6 +1343,56 @@ const RU: Translations = {
     },
     msUnit: 'мс',
     loadFailed: 'Не удалось загрузить журнал аудита.',
+  },
+  security: {
+    title: 'Безопасность, хосты и PDF-отчёты',
+    subtitle: 'Реальные IP/хосты/ASN клиентов (Cloudflare), источники апдейтов и суточные PDF-сводки',
+    downloadPdf: 'Скачать PDF за 24ч',
+    downloadingPdf: 'Генерация PDF...',
+    sendPdfNow: 'Отправить PDF в Telegram',
+    sendingPdf: 'Отправка PDF...',
+    pdfDownloaded: (name) => `PDF-отчёт скачан: ${name}`,
+    pdfSentOk: (bytes) => `PDF-отчёт за 24ч отправлен в Telegram (${bytes}).`,
+    pdfSendFailed: 'Не удалось отправить PDF-отчёт.',
+    summaryTotal: 'Запросы (24ч)',
+    summaryBlocked: 'Блокировки (24ч)',
+    summaryAutoDisabled: 'Заблок. ключи',
+    summaryHosts: 'Уникальные хосты',
+    hostsTitle: 'Адреса, имена хостов и ASN',
+    hostsSubtitle: 'Реальные IP (с поддержкой Cloudflare), отправители вебхуков и целевые URL',
+    allRoles: 'Все роли',
+    roleApiClient: 'API-клиенты',
+    roleUpdateSender: 'Отправители апдейтов',
+    roleWebhookTarget: 'Целевые вебхуки',
+    hostsEmpty: 'Сетевые адреса пока не зафиксированы.',
+    colIpHost: 'IP / Хост',
+    colAsnCountry: 'ASN / Страна',
+    colRole: 'Роль',
+    colLastActivity: 'Метод / Цель',
+    colCount: 'Запр. / Блок.',
+    topBotsTitle: 'Активность по ботам (24ч)',
+    topTokensTitle: 'Активность по ключам (24ч)',
+    topDestinationsTitle: 'Топ методов и направлений',
+    blockedBadge: (n) => `${n} заблок.`,
+    configTitle: 'Уведомления и ежедневный PDF-отчёт',
+    configSubtitle: 'Мгновенные алерты в Telegram (IP, токен, метод) и ежесуточный PDF-отчёт',
+    alertsEnabled: 'Шли Telegram-уведомления при автоблокировке токена или блоке по IP/ASN',
+    dailyReportEnabled: 'Отправлять ежедневный PDF-отчёт в Telegram (раз в сутки)',
+    botLabel: 'Бот для отправки (если отличается от бэкапа)',
+    inheritBackup: 'Использовать настройки бота/чата из бэкапа',
+    chatIdLabel: 'ID чата / канала (если отличается)',
+    threadIdLabel: 'ID темы / топика (необязательно)',
+    reportHourLabel: 'Час отправки отчёта (UTC, 0-23)',
+    saveConfig: 'Сохранить настройки',
+    savingConfig: 'Сохранение...',
+    configSaved: 'Настройки безопасности и отчётов сохранены.',
+    configSaveFailed: 'Не удалось сохранить настройки.',
+    lastReportLabel: 'Последний PDF-отчёт:',
+    neverReported: 'Ещё не отправлялся',
+    statusOk: 'ok',
+    statusError: 'ошибка',
+    tokenStatusActive: 'Активен',
+    tokenStatusBlocked: 'Заблокирован',
   },
   maintenance: {
     title: 'Обслуживание и эксплуатация',

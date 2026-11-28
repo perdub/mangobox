@@ -22,7 +22,7 @@ export function formatUptime(secs: number, lang: Lang = 'en'): string {
 }
 
 export function formatTimestamp(iso: string | null | undefined, lang: Lang = 'en'): string {
-  if (!iso) return '—';
+  if (!iso) return '-';
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso;
   return d.toLocaleString(lang === 'ru' ? 'ru-RU' : 'en-US', {

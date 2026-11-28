@@ -175,6 +175,13 @@ impl TestHarness {
             supervisor_status,
             audit_tx,
             backup_notify: Arc::new(tokio::sync::Notify::new()),
+            report_notify: Arc::new(tokio::sync::Notify::new()),
+            ip_enricher: Arc::new(mangobox::net_info::IpEnricher::new(
+                http_client.clone(),
+                config.asn_lookup_enabled,
+                config.asn_lookup_url.clone(),
+            )),
+            alert_cooldowns: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
             started_at: chrono::Utc::now(),
         };
 
@@ -241,6 +248,9 @@ impl TestHarness {
                 allow_methods: vec!["*".to_string()],
                 deny_methods: vec!["logOut".to_string(), "close".to_string()],
                 allowed_chat_ids: vec![],
+                allowed_ips: vec![],
+                allowed_asns: vec![],
+                auto_block_on_blacklist: false,
                 allow_file_download: true,
                 rate_limit_rps: 0,
                 rate_limit_burst: 5,
@@ -843,6 +853,9 @@ async fn test_security_path_traversal_symlink_escape_redaction_and_acls() {
             allow_methods: vec!["*".to_string()],
             deny_methods: vec![],
             allowed_chat_ids: vec![],
+            allowed_ips: vec![],
+            allowed_asns: vec![],
+            auto_block_on_blacklist: false,
             allow_file_download: false,
             rate_limit_rps: 0,
             rate_limit_burst: 5,
@@ -888,6 +901,9 @@ async fn test_security_path_traversal_symlink_escape_redaction_and_acls() {
             allow_methods: vec!["send*".to_string(), "getMe".to_string()],
             deny_methods: vec!["sendDice".to_string()],
             allowed_chat_ids: vec![1001, -2002],
+            allowed_ips: vec![],
+            allowed_asns: vec![],
+            auto_block_on_blacklist: false,
             allow_file_download: true,
             rate_limit_rps: 0,
             rate_limit_burst: 5,
@@ -1043,6 +1059,9 @@ async fn test_rate_limiting_429_telegram_json() {
             allow_methods: vec!["*".to_string()],
             deny_methods: vec![],
             allowed_chat_ids: vec![],
+            allowed_ips: vec![],
+            allowed_asns: vec![],
+            auto_block_on_blacklist: false,
             allow_file_download: true,
             rate_limit_rps: 1,
             rate_limit_burst: 1,
@@ -1122,6 +1141,9 @@ async fn test_update_router_webhook_ingress_filters_retry_balancing_polling_and_
             allow_methods: vec!["*".to_string()],
             deny_methods: vec![],
             allowed_chat_ids: vec![],
+            allowed_ips: vec![],
+            allowed_asns: vec![],
+            auto_block_on_blacklist: false,
             allow_file_download: true,
             rate_limit_rps: 0,
             rate_limit_burst: 5,
@@ -1146,6 +1168,9 @@ async fn test_update_router_webhook_ingress_filters_retry_balancing_polling_and_
             allow_methods: vec!["*".to_string()],
             deny_methods: vec![],
             allowed_chat_ids: vec![],
+            allowed_ips: vec![],
+            allowed_asns: vec![],
+            auto_block_on_blacklist: false,
             allow_file_download: true,
             rate_limit_rps: 0,
             rate_limit_burst: 5,
@@ -1254,6 +1279,9 @@ async fn test_update_router_webhook_ingress_filters_retry_balancing_polling_and_
             allow_methods: vec!["*".to_string()],
             deny_methods: vec![],
             allowed_chat_ids: vec![],
+            allowed_ips: vec![],
+            allowed_asns: vec![],
+            auto_block_on_blacklist: false,
             allow_file_download: true,
             rate_limit_rps: 0,
             rate_limit_burst: 5,
@@ -1278,6 +1306,9 @@ async fn test_update_router_webhook_ingress_filters_retry_balancing_polling_and_
             allow_methods: vec!["*".to_string()],
             deny_methods: vec![],
             allowed_chat_ids: vec![],
+            allowed_ips: vec![],
+            allowed_asns: vec![],
+            auto_block_on_blacklist: false,
             allow_file_download: true,
             rate_limit_rps: 0,
             rate_limit_burst: 5,
@@ -1302,6 +1333,9 @@ async fn test_update_router_webhook_ingress_filters_retry_balancing_polling_and_
             allow_methods: vec!["*".to_string()],
             deny_methods: vec![],
             allowed_chat_ids: vec![],
+            allowed_ips: vec![],
+            allowed_asns: vec![],
+            auto_block_on_blacklist: false,
             allow_file_download: true,
             rate_limit_rps: 0,
             rate_limit_burst: 5,
@@ -1326,6 +1360,9 @@ async fn test_update_router_webhook_ingress_filters_retry_balancing_polling_and_
             allow_methods: vec!["*".to_string()],
             deny_methods: vec![],
             allowed_chat_ids: vec![],
+            allowed_ips: vec![],
+            allowed_asns: vec![],
+            auto_block_on_blacklist: false,
             allow_file_download: true,
             rate_limit_rps: 0,
             rate_limit_burst: 5,
@@ -1533,6 +1570,9 @@ async fn test_update_router_webhook_ingress_filters_retry_balancing_polling_and_
             allow_methods: vec!["*".to_string()],
             deny_methods: vec![],
             allowed_chat_ids: vec![],
+            allowed_ips: vec![],
+            allowed_asns: vec![],
+            auto_block_on_blacklist: false,
             allow_file_download: true,
             rate_limit_rps: 0,
             rate_limit_burst: 5,
@@ -1882,6 +1922,9 @@ async fn test_payments_callback_preset_combined_filters_dispatch() {
             allow_methods: vec!["*".to_string()],
             deny_methods: vec![],
             allowed_chat_ids: vec![],
+            allowed_ips: vec![],
+            allowed_asns: vec![],
+            auto_block_on_blacklist: false,
             allow_file_download: false,
             rate_limit_rps: 0,
             rate_limit_burst: 5,
@@ -2110,4 +2153,299 @@ async fn test_telegram_backup_config_run_and_error_redaction() {
     assert_eq!(get_err_json["last_status"], "error");
     let stored_err = get_err_json["last_error"].as_str().unwrap();
     assert!(!stored_err.contains(real_token));
+}
+
+#[tokio::test]
+async fn test_status_stream_sse_and_spa_routes() {
+    let h = TestHarness::start().await;
+    let api_key = h.config.admin_api_key.as_deref().unwrap();
+
+    // SPA routes must serve index.html for browser refreshes on tab URLs
+    for path in [
+        "/admin/bots",
+        "/admin/tokens",
+        "/admin/security",
+        "/admin/audit",
+    ] {
+        let html_resp = h.client.get(h.url(path)).send().await.unwrap();
+        assert_eq!(html_resp.status(), StatusCode::OK, "SPA route {path}");
+        let ct = html_resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        assert!(
+            ct.contains("text/html"),
+            "unexpected content-type for {path}: {ct}"
+        );
+    }
+
+    // Verify SSE /admin/api/status/stream
+    let mut sse_resp = h
+        .client
+        .get(h.url("/admin/api/status/stream"))
+        .bearer_auth(api_key)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(sse_resp.status(), StatusCode::OK);
+    let sse_ct = sse_resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    assert!(
+        sse_ct.contains("text/event-stream"),
+        "sse content-type: {sse_ct}"
+    );
+
+    let chunk = tokio::time::timeout(Duration::from_secs(3), sse_resp.chunk())
+        .await
+        .expect("timeout waiting for initial SSE frame")
+        .unwrap()
+        .expect("SSE byte chunk");
+    let text = String::from_utf8_lossy(&chunk);
+    assert!(text.contains("event: status"), "missing event name: {text}");
+    assert!(text.contains("uptime_secs"), "missing uptime_secs: {text}");
+    assert!(
+        text.contains("requests_total"),
+        "missing requests_total: {text}"
+    );
+}
+
+#[tokio::test]
+async fn test_security_blacklist_auto_lockdown_ip_asn_hosts_and_pdf_report() {
+    let h = TestHarness::start().await;
+    let api_key = h.config.admin_api_key.as_deref().unwrap();
+    let real_token = "888888:REAL_SEC_TOKEN";
+    let bot = h
+        .create_bot_direct(888888, real_token, IngressMode::ManagedWebhook)
+        .await;
+
+    // 1. Configure Security Alerts & Daily PDF Report channel
+    let sec_cfg_resp = h
+        .client
+        .put(h.url("/admin/api/security/config"))
+        .bearer_auth(api_key)
+        .json(&json!({
+            "alerts_enabled": true,
+            "daily_report_enabled": true,
+            "bot_id": bot.id,
+            "chat_id": -100999_i64,
+            "message_thread_id": null,
+            "report_hour_utc": 0
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(sec_cfg_resp.status(), StatusCode::OK);
+
+    // 2. Token with Cloudflare IP CIDR + ASN allowlist
+    let fw_tok_resp = h
+        .client
+        .post(h.url("/admin/api/tokens"))
+        .bearer_auth(api_key)
+        .json(&json!({
+            "bot_id": bot.id,
+            "name": "fw-token",
+            "allow_methods": ["getMe", "sendMessage"],
+            "allowed_ips": ["198.51.100.0/24"],
+            "allowed_asns": [13335],
+            "auto_block_on_blacklist": true
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(fw_tok_resp.status(), StatusCode::CREATED);
+    let fw_json: Value = fw_tok_resp.json().await.unwrap();
+    let fw_plain = fw_json["plain_token"].as_str().unwrap().to_string();
+
+    // Disallowed IP via Cloudflare header -> 403
+    let bad_ip_resp = h
+        .client
+        .get(h.url(&format!("/bot{fw_plain}/getMe")))
+        .header("CF-Connecting-IP", "203.0.113.77")
+        .header("CF-ASN", "AS13335")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_ip_resp.status(), StatusCode::FORBIDDEN);
+
+    // Allowed IP, wrong ASN -> 403
+    let bad_asn_resp = h
+        .client
+        .get(h.url(&format!("/bot{fw_plain}/getMe")))
+        .header("CF-Connecting-IP", "198.51.100.42")
+        .header("CF-ASN", "AS15169")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_asn_resp.status(), StatusCode::FORBIDDEN);
+
+    // Allowed IP + Allowed ASN + Country -> 200 OK
+    let ok_fw_resp = h
+        .client
+        .get(h.url(&format!("/bot{fw_plain}/getMe")))
+        .header("CF-Connecting-IP", "198.51.100.42")
+        .header("CF-ASN", "AS13335")
+        .header("CF-IPCountry", "DE")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ok_fw_resp.status(), StatusCode::OK);
+
+    // 3. Stolen token tries blacklisted setWebhook -> auto-disabled + Telegram security alert
+    let lock_tok_resp = h
+        .client
+        .post(h.url("/admin/api/tokens"))
+        .bearer_auth(api_key)
+        .json(&json!({
+            "bot_id": bot.id,
+            "name": "stolen-worker",
+            "allow_methods": ["*"],
+            "deny_methods": ["setWebhook", "logOut"],
+            "auto_block_on_blacklist": true
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(lock_tok_resp.status(), StatusCode::CREATED);
+    let lock_json: Value = lock_tok_resp.json().await.unwrap();
+    let lock_id = lock_json["token"]["id"].as_i64().unwrap();
+    let lock_plain = lock_json["plain_token"].as_str().unwrap().to_string();
+
+    let hijack_resp = h
+        .client
+        .post(h.url(&format!("/bot{lock_plain}/setWebhook")))
+        .header("CF-Connecting-IP", "45.33.32.156")
+        .header("CF-IPCountry", "NL")
+        .json(&json!({ "url": "https://attacker.example/steal" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(hijack_resp.status(), StatusCode::FORBIDDEN);
+
+    // Token must now be disabled automatically in DB/cache -> subsequent getMe fails 403
+    let follow_resp = h
+        .client
+        .get(h.url(&format!("/bot{lock_plain}/getMe")))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(follow_resp.status(), StatusCode::FORBIDDEN);
+
+    let tokens_after: Value = h
+        .client
+        .get(h.url(&format!("/admin/api/tokens?bot_id={}", bot.id)))
+        .bearer_auth(api_key)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let disabled_tok = tokens_after
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"].as_i64() == Some(lock_id))
+        .unwrap();
+    assert_eq!(disabled_tok["enabled"], false);
+
+    // Poll briefly for async Telegram security alert sendMessage
+    let mut found_alert = false;
+    for _ in 0..30 {
+        let calls = h.upstream_state.calls.lock().await.clone();
+        if calls.iter().any(|c| {
+            c.api_method.eq_ignore_ascii_case("sendMessage")
+                && c.body_text.contains("45.33.32.156")
+                && c.body_text.contains("setWebhook")
+                && c.body_text.contains("attacker.example")
+                && c.body_text.contains("stolen-worker")
+                && !c.body_text.contains(real_token)
+        }) {
+            found_alert = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(
+        found_alert,
+        "expected Telegram security alert with IP, token, method, and target"
+    );
+
+    // 4. Inbound webhook sender tracking
+    let wh_resp = h
+        .client
+        .post(h.url(&format!("/tg-webhook/{}", bot.id)))
+        .header("CF-Connecting-IP", "149.154.167.220")
+        .header("X-Telegram-Bot-Api-Secret-Token", &bot.webhook_secret)
+        .json(&json!({ "update_id": 999001, "message": { "message_id": 1, "date": 1, "chat": { "id": 123, "type": "private" }, "text": "hi" } }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(wh_resp.status(), StatusCode::OK);
+
+    // Wait briefly for background observed_hosts & audit_tx persistence
+    let mut hosts_ok = false;
+    for _ in 0..30 {
+        let hosts: Value = h
+            .client
+            .get(h.url("/admin/api/security/hosts"))
+            .bearer_auth(api_key)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let arr = hosts.as_array().unwrap();
+        let has_sender = arr.iter().any(|r| {
+            r["ip"].as_str() == Some("149.154.167.220")
+                && r["role"].as_str() == Some("update_sender")
+        });
+        let has_client = arr.iter().any(|r| {
+            r["ip"].as_str() == Some("198.51.100.42") && r["role"].as_str() == Some("api_client")
+        });
+        if has_sender && has_client {
+            hosts_ok = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(
+        hosts_ok,
+        "expected update_sender and api_client in observed_hosts"
+    );
+
+    // 5. Daily PDF download & send to Telegram
+    let pdf_resp = h
+        .client
+        .get(h.url("/admin/api/reports/daily.pdf"))
+        .bearer_auth(api_key)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(pdf_resp.status(), StatusCode::OK);
+    let pdf_ct = pdf_resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    assert_eq!(pdf_ct, "application/pdf");
+    let pdf_bytes = pdf_resp.bytes().await.unwrap();
+    assert!(pdf_bytes.starts_with(b"%PDF-1.4\n"));
+    assert!(String::from_utf8_lossy(&pdf_bytes).ends_with("%%EOF\n"));
+
+    let send_pdf_resp = h
+        .client
+        .post(h.url("/admin/api/reports/daily/send"))
+        .bearer_auth(api_key)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(send_pdf_resp.status(), StatusCode::OK);
+    let send_pdf_json: Value = send_pdf_resp.json().await.unwrap();
+    assert_eq!(send_pdf_json["ok"], true);
+    assert!(send_pdf_json["pdf_size_bytes"].as_u64().unwrap() > 500);
 }

@@ -13,9 +13,11 @@ use tokio::sync::{mpsc, RwLock};
 use crate::config::AppConfig;
 use crate::crypto::{generate_virtual_token, MasterCipher};
 use crate::models::{
-    mask_token, now_iso, sha256_hex, AuditLogQuery, AuditLogRow, BotRuntime, CreateBotInput,
-    CreateTokenInput, GatewayCache, IngressMode, Metrics, NewAuditLog, StoreApi,
-    TelegramBackupConfigDto, UpdateBotPatch, UpdateMode, UpdateTelegramBackupRequest,
+    mask_token, now_iso, sha256_hex, AuditLogQuery, AuditLogRow, BotActivityStat, BotRuntime,
+    CreateBotInput, CreateTokenInput, DailyReportSummaryDto, GatewayCache, IngressMode,
+    MethodTargetStat, Metrics, NewAuditLog, ObservedHostQuery, ObservedHostRow, ObservedHostUpsert,
+    StoreApi, TelegramBackupConfigDto, TelegramSecurityConfigDto, TokenActivityStat,
+    UpdateBotPatch, UpdateMode, UpdateTelegramBackupRequest, UpdateTelegramSecurityRequest,
     UpdateTokenPatch, VirtualTokenRecord, VirtualWebhookPatch,
 };
 
@@ -112,6 +114,7 @@ impl SqliteStore {
             .ok_or_else(|| anyhow!("Invalid update_mode in DB: {update_mode_str}"))?;
 
         let allow_file_download_int: i64 = row.try_get("allow_file_download")?;
+        let auto_block_int: i64 = row.try_get("auto_block_on_blacklist")?;
         let allow_updates_int: i64 = row.try_get("allow_updates")?;
         let enabled_int: i64 = row.try_get("enabled")?;
         let rps: i64 = row.try_get("rate_limit_rps")?;
@@ -126,6 +129,9 @@ impl SqliteStore {
             allow_methods: parse_json_col(row, "allow_methods")?,
             deny_methods: parse_json_col(row, "deny_methods")?,
             allowed_chat_ids: parse_json_col(row, "allowed_chat_ids")?,
+            allowed_ips: parse_json_col(row, "allowed_ips")?,
+            allowed_asns: parse_json_col(row, "allowed_asns")?,
+            auto_block_on_blacklist: auto_block_int != 0,
             allow_file_download: allow_file_download_int != 0,
             rate_limit_rps: u32::try_from(rps.max(0)).unwrap_or(u32::MAX),
             rate_limit_burst: u32::try_from(burst.max(0)).unwrap_or(u32::MAX),
@@ -167,7 +173,8 @@ impl SqliteStore {
     async fn fetch_token_row(&self, token_id: i64) -> Result<Option<VirtualTokenRecord>> {
         let row = sqlx::query(
             "SELECT id, bot_id, name, token_hash, token_prefix, allow_methods, deny_methods,
-                    allowed_chat_ids, allow_file_download, rate_limit_rps, rate_limit_burst,
+                    allowed_chat_ids, allowed_ips, allowed_asns, auto_block_on_blacklist,
+                    allow_file_download, rate_limit_rps, rate_limit_burst,
                     allow_updates, update_mode, routing_group, filter_update_types, filter_chat_ids,
                     filter_user_ids, filter_command_prefixes, filter_callback_prefixes,
                     virtual_webhook_url, virtual_webhook_secret, virtual_webhook_allowed_updates,
@@ -218,8 +225,10 @@ fn spawn_audit_worker_inner(
 
 async fn insert_audit_row(pool: &SqlitePool, entry: &NewAuditLog) -> Result<()> {
     sqlx::query(
-        "INSERT INTO audit_logs (timestamp, bot_id, virtual_token_id, method, status_code, decision, duration_ms, detail)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO audit_logs (
+             timestamp, bot_id, virtual_token_id, method, status_code, decision, duration_ms, detail,
+             client_ip, client_host, client_asn, client_as_name, client_country, direction
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(now_iso())
     .bind(entry.bot_id)
@@ -229,6 +238,16 @@ async fn insert_audit_row(pool: &SqlitePool, entry: &NewAuditLog) -> Result<()> 
     .bind(&entry.decision)
     .bind(entry.duration_ms)
     .bind(&entry.detail)
+    .bind(&entry.client_ip)
+    .bind(&entry.client_host)
+    .bind(entry.client_asn.map(i64::from))
+    .bind(&entry.client_as_name)
+    .bind(&entry.client_country)
+    .bind(if entry.direction.is_empty() {
+        "outbound"
+    } else {
+        entry.direction.as_str()
+    })
     .execute(pool)
     .await?;
     Ok(())
@@ -266,7 +285,8 @@ impl StoreApi for SqliteStore {
 
         let token_rows = sqlx::query(
             "SELECT id, bot_id, name, token_hash, token_prefix, allow_methods, deny_methods,
-                    allowed_chat_ids, allow_file_download, rate_limit_rps, rate_limit_burst,
+                    allowed_chat_ids, allowed_ips, allowed_asns, auto_block_on_blacklist,
+                    allow_file_download, rate_limit_rps, rate_limit_burst,
                     allow_updates, update_mode, routing_group, filter_update_types, filter_chat_ids,
                     filter_user_ids, filter_command_prefixes, filter_callback_prefixes,
                     virtual_webhook_url, virtual_webhook_secret, virtual_webhook_allowed_updates,
@@ -419,11 +439,12 @@ impl StoreApi for SqliteStore {
         let res = sqlx::query(
             "INSERT INTO virtual_tokens (
                 bot_id, name, token_hash, token_prefix, allow_methods, deny_methods,
-                allowed_chat_ids, allow_file_download, rate_limit_rps, rate_limit_burst,
+                allowed_chat_ids, allowed_ips, allowed_asns, auto_block_on_blacklist,
+                allow_file_download, rate_limit_rps, rate_limit_burst,
                 allow_updates, update_mode, routing_group, filter_update_types, filter_chat_ids,
                 filter_user_ids, filter_command_prefixes, filter_callback_prefixes,
                 enabled, created_at, updated_at
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(input.bot_id)
         .bind(&input.name)
@@ -432,6 +453,9 @@ impl StoreApi for SqliteStore {
         .bind(serde_json::to_string(&input.allow_methods)?)
         .bind(serde_json::to_string(&input.deny_methods)?)
         .bind(serde_json::to_string(&input.allowed_chat_ids)?)
+        .bind(serde_json::to_string(&input.allowed_ips)?)
+        .bind(serde_json::to_string(&input.allowed_asns)?)
+        .bind(i64::from(input.auto_block_on_blacklist))
         .bind(i64::from(input.allow_file_download))
         .bind(i64::from(input.rate_limit_rps))
         .bind(i64::from(input.rate_limit_burst))
@@ -473,6 +497,11 @@ impl StoreApi for SqliteStore {
         let allow_methods = patch.allow_methods.unwrap_or(existing.allow_methods);
         let deny_methods = patch.deny_methods.unwrap_or(existing.deny_methods);
         let allowed_chat_ids = patch.allowed_chat_ids.unwrap_or(existing.allowed_chat_ids);
+        let allowed_ips = patch.allowed_ips.unwrap_or(existing.allowed_ips);
+        let allowed_asns = patch.allowed_asns.unwrap_or(existing.allowed_asns);
+        let auto_block_on_blacklist = patch
+            .auto_block_on_blacklist
+            .unwrap_or(existing.auto_block_on_blacklist);
         let allow_file_download = patch
             .allow_file_download
             .unwrap_or(existing.allow_file_download);
@@ -507,6 +536,7 @@ impl StoreApi for SqliteStore {
         sqlx::query(
             "UPDATE virtual_tokens
              SET name = ?, allow_methods = ?, deny_methods = ?, allowed_chat_ids = ?,
+                 allowed_ips = ?, allowed_asns = ?, auto_block_on_blacklist = ?,
                  allow_file_download = ?, rate_limit_rps = ?, rate_limit_burst = ?,
                  allow_updates = ?, update_mode = ?, routing_group = ?,
                  filter_update_types = ?, filter_chat_ids = ?, filter_user_ids = ?,
@@ -519,6 +549,9 @@ impl StoreApi for SqliteStore {
         .bind(serde_json::to_string(&allow_methods)?)
         .bind(serde_json::to_string(&deny_methods)?)
         .bind(serde_json::to_string(&allowed_chat_ids)?)
+        .bind(serde_json::to_string(&allowed_ips)?)
+        .bind(serde_json::to_string(&allowed_asns)?)
+        .bind(i64::from(auto_block_on_blacklist))
         .bind(i64::from(allow_file_download))
         .bind(i64::from(rate_limit_rps))
         .bind(i64::from(rate_limit_burst))
@@ -696,7 +729,8 @@ impl StoreApi for SqliteStore {
 
     async fn query_audit_logs(&self, q: AuditLogQuery) -> Result<Vec<AuditLogRow>> {
         let mut qb: QueryBuilder<Sqlite> = QueryBuilder::new(
-            "SELECT id, timestamp, bot_id, virtual_token_id, method, status_code, decision, duration_ms, detail
+            "SELECT id, timestamp, bot_id, virtual_token_id, method, status_code, decision, duration_ms, detail,
+                    client_ip, client_host, client_asn, client_as_name, client_country, direction
              FROM audit_logs WHERE 1=1",
         );
 
@@ -714,6 +748,12 @@ impl StoreApi for SqliteStore {
                 qb.push_bind(decision);
             }
         }
+        if let Some(ref client_ip) = q.client_ip {
+            if !client_ip.trim().is_empty() {
+                qb.push(" AND client_ip = ");
+                qb.push_bind(client_ip.trim().to_string());
+            }
+        }
 
         let limit = q
             .limit
@@ -728,6 +768,7 @@ impl StoreApi for SqliteStore {
         let rows = qb.build().fetch_all(&self.pool).await?;
         let mut out = Vec::with_capacity(rows.len());
         for row in rows {
+            let asn_raw: Option<i64> = row.try_get("client_asn")?;
             out.push(AuditLogRow {
                 id: row.try_get("id")?,
                 timestamp: row.try_get("timestamp")?,
@@ -738,6 +779,12 @@ impl StoreApi for SqliteStore {
                 decision: row.try_get("decision")?,
                 duration_ms: row.try_get("duration_ms")?,
                 detail: row.try_get("detail")?,
+                client_ip: row.try_get("client_ip")?,
+                client_host: row.try_get("client_host")?,
+                client_asn: asn_raw.and_then(|v| u32::try_from(v).ok()),
+                client_as_name: row.try_get("client_as_name")?,
+                client_country: row.try_get("client_country")?,
+                direction: row.try_get("direction")?,
             });
         }
         Ok(out)
@@ -924,6 +971,430 @@ impl StoreApi for SqliteStore {
         .await?;
         Ok(())
     }
+
+    async fn upsert_observed_host(&self, item: ObservedHostUpsert) -> Result<()> {
+        if item.ip.trim().is_empty() {
+            return Ok(());
+        }
+        let bot_id_key = item.bot_id.unwrap_or(0);
+        let token_id_key = item.virtual_token_id.unwrap_or(0);
+        let blocked_inc: i64 = if item.blocked { 1 } else { 0 };
+        let seen_at = if item.seen_at.is_empty() {
+            now_iso()
+        } else {
+            item.seen_at
+        };
+
+        sqlx::query(
+            "INSERT INTO observed_hosts (
+                 ip, hostname, asn, as_name, country, role, bot_id_key, token_id_key,
+                 last_method, last_target, request_count, blocked_count, first_seen_at, last_seen_at
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
+             ON CONFLICT(ip, role, bot_id_key, token_id_key) DO UPDATE SET
+                 hostname = CASE WHEN excluded.hostname != '' THEN excluded.hostname ELSE observed_hosts.hostname END,
+                 asn = COALESCE(excluded.asn, observed_hosts.asn),
+                 as_name = CASE WHEN excluded.as_name != '' THEN excluded.as_name ELSE observed_hosts.as_name END,
+                 country = CASE WHEN excluded.country != '' THEN excluded.country ELSE observed_hosts.country END,
+                 last_method = CASE WHEN excluded.last_method != '' THEN excluded.last_method ELSE observed_hosts.last_method END,
+                 last_target = CASE WHEN excluded.last_target != '' THEN excluded.last_target ELSE observed_hosts.last_target END,
+                 request_count = observed_hosts.request_count + 1,
+                 blocked_count = observed_hosts.blocked_count + excluded.blocked_count,
+                 last_seen_at = excluded.last_seen_at",
+        )
+        .bind(item.ip.trim())
+        .bind(item.hostname.trim())
+        .bind(item.asn.map(i64::from))
+        .bind(item.as_name.trim())
+        .bind(item.country.trim())
+        .bind(item.role.trim())
+        .bind(bot_id_key)
+        .bind(token_id_key)
+        .bind(item.method.trim())
+        .bind(item.target.trim())
+        .bind(blocked_inc)
+        .bind(&seen_at)
+        .bind(&seen_at)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    async fn query_observed_hosts(&self, q: ObservedHostQuery) -> Result<Vec<ObservedHostRow>> {
+        let mut qb: QueryBuilder<Sqlite> = QueryBuilder::new(
+            "SELECT id, ip, hostname, asn, as_name, country, role, bot_id_key, token_id_key,
+                    last_method, last_target, request_count, blocked_count, first_seen_at, last_seen_at
+             FROM observed_hosts WHERE 1=1",
+        );
+
+        if let Some(ref role) = q.role {
+            if !role.trim().is_empty() {
+                qb.push(" AND role = ");
+                qb.push_bind(role.trim().to_string());
+            }
+        }
+        if let Some(bot_id) = q.bot_id {
+            qb.push(" AND bot_id_key = ");
+            qb.push_bind(bot_id);
+        }
+
+        let limit = q.limit.unwrap_or(200).clamp(1, 1000);
+        qb.push(" ORDER BY last_seen_at DESC LIMIT ");
+        qb.push_bind(limit);
+
+        let rows = qb.build().fetch_all(&self.pool).await?;
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            let bot_key: i64 = row.try_get("bot_id_key")?;
+            let tok_key: i64 = row.try_get("token_id_key")?;
+            let asn_raw: Option<i64> = row.try_get("asn")?;
+            out.push(ObservedHostRow {
+                id: row.try_get("id")?,
+                ip: row.try_get("ip")?,
+                hostname: row.try_get("hostname")?,
+                asn: asn_raw.and_then(|v| u32::try_from(v).ok()),
+                as_name: row.try_get("as_name")?,
+                country: row.try_get("country")?,
+                role: row.try_get("role")?,
+                bot_id: if bot_key > 0 { Some(bot_key) } else { None },
+                virtual_token_id: if tok_key > 0 { Some(tok_key) } else { None },
+                last_method: row.try_get("last_method")?,
+                last_target: row.try_get("last_target")?,
+                request_count: row.try_get("request_count")?,
+                blocked_count: row.try_get("blocked_count")?,
+                first_seen_at: row.try_get("first_seen_at")?,
+                last_seen_at: row.try_get("last_seen_at")?,
+            });
+        }
+        Ok(out)
+    }
+
+    async fn get_daily_report_summary(&self, window_hours: u32) -> Result<DailyReportSummaryDto> {
+        let hours = window_hours.max(1);
+        let generated_at = now_iso();
+        let window_start =
+            (chrono::Utc::now() - chrono::Duration::hours(i64::from(hours))).to_rfc3339();
+
+        let totals = sqlx::query(
+            "SELECT
+                 COUNT(*) AS total_requests,
+                 COALESCE(SUM(CASE WHEN decision = 'allowed' THEN 1 ELSE 0 END), 0) AS allowed_requests,
+                 COALESCE(SUM(CASE WHEN decision = 'denied' THEN 1 ELSE 0 END), 0) AS denied_requests,
+                 COALESCE(SUM(CASE WHEN decision = 'rate_limited' THEN 1 ELSE 0 END), 0) AS rate_limited_requests,
+                 COALESCE(SUM(CASE WHEN decision = 'upstream_error' THEN 1 ELSE 0 END), 0) AS upstream_errors,
+                 COALESCE(SUM(CASE WHEN detail LIKE '%auto-disabled%' THEN 1 ELSE 0 END), 0) AS auto_disabled_tokens
+             FROM audit_logs
+             WHERE timestamp >= ?",
+        )
+        .bind(&window_start)
+        .fetch_one(&self.pool)
+        .await?;
+
+        let hosts_count_row =
+            sqlx::query("SELECT COUNT(*) AS cnt FROM observed_hosts WHERE last_seen_at >= ?")
+                .bind(&window_start)
+                .fetch_one(&self.pool)
+                .await?;
+
+        let cache = self.cache.read().await;
+
+        let bot_rows = sqlx::query(
+            "SELECT
+                 bot_id,
+                 COUNT(*) AS total,
+                 COALESCE(SUM(CASE WHEN decision = 'allowed' THEN 1 ELSE 0 END), 0) AS allowed_cnt,
+                 COALESCE(SUM(CASE WHEN decision = 'denied' THEN 1 ELSE 0 END), 0) AS denied_cnt,
+                 COALESCE(SUM(CASE WHEN decision = 'rate_limited' THEN 1 ELSE 0 END), 0) AS rl_cnt
+             FROM audit_logs
+             WHERE timestamp >= ?
+             GROUP BY bot_id
+             ORDER BY total DESC
+             LIMIT 15",
+        )
+        .bind(&window_start)
+        .fetch_all(&self.pool)
+        .await?;
+
+        let mut top_bots = Vec::with_capacity(bot_rows.len());
+        for r in bot_rows {
+            let bot_id: Option<i64> = r.try_get("bot_id")?;
+            let (bot_name, username) = match bot_id.and_then(|id| cache.bots_by_id.get(&id)) {
+                Some(b) => (b.name.clone(), b.username.clone()),
+                None => (
+                    bot_id
+                        .map(|id| format!("bot#{id}"))
+                        .unwrap_or_else(|| "Unattributed".to_string()),
+                    String::new(),
+                ),
+            };
+            top_bots.push(BotActivityStat {
+                bot_id,
+                bot_name,
+                username,
+                requests_total: r.try_get("total")?,
+                allowed_count: r.try_get("allowed_cnt")?,
+                denied_count: r.try_get("denied_cnt")?,
+                rate_limited_count: r.try_get("rl_cnt")?,
+            });
+        }
+
+        let token_rows = sqlx::query(
+            "SELECT
+                 virtual_token_id,
+                 COUNT(*) AS total,
+                 COALESCE(SUM(CASE WHEN decision = 'allowed' THEN 1 ELSE 0 END), 0) AS allowed_cnt,
+                 COALESCE(SUM(CASE WHEN decision = 'denied' THEN 1 ELSE 0 END), 0) AS denied_cnt,
+                 COALESCE(SUM(CASE WHEN decision = 'rate_limited' THEN 1 ELSE 0 END), 0) AS rl_cnt
+             FROM audit_logs
+             WHERE timestamp >= ?
+             GROUP BY virtual_token_id
+             ORDER BY total DESC
+             LIMIT 20",
+        )
+        .bind(&window_start)
+        .fetch_all(&self.pool)
+        .await?;
+
+        let mut top_tokens = Vec::with_capacity(token_rows.len());
+        for r in token_rows {
+            let tok_id: Option<i64> = r.try_get("virtual_token_id")?;
+            let (token_name, token_prefix, bot_name, enabled) =
+                match tok_id.and_then(|id| cache.tokens_by_id.get(&id)) {
+                    Some(t) => {
+                        let bname = cache
+                            .bots_by_id
+                            .get(&t.bot_id)
+                            .map(|b| b.name.clone())
+                            .unwrap_or_else(|| format!("bot#{}", t.bot_id));
+                        (t.name.clone(), t.token_prefix.clone(), bname, t.enabled)
+                    }
+                    None => (
+                        tok_id
+                            .map(|id| format!("token#{id}"))
+                            .unwrap_or_else(|| "Unknown / Invalid Token".to_string()),
+                        String::new(),
+                        "-".to_string(),
+                        false,
+                    ),
+                };
+            top_tokens.push(TokenActivityStat {
+                virtual_token_id: tok_id,
+                token_name,
+                token_prefix,
+                bot_name,
+                enabled,
+                requests_total: r.try_get("total")?,
+                allowed_count: r.try_get("allowed_cnt")?,
+                denied_count: r.try_get("denied_cnt")?,
+                rate_limited_count: r.try_get("rl_cnt")?,
+            });
+        }
+        drop(cache);
+
+        let host_rows = sqlx::query(
+            "SELECT id, ip, hostname, asn, as_name, country, role, bot_id_key, token_id_key,
+                    last_method, last_target, request_count, blocked_count, first_seen_at, last_seen_at
+             FROM observed_hosts
+             WHERE last_seen_at >= ?
+             ORDER BY request_count DESC
+             LIMIT 25",
+        )
+        .bind(&window_start)
+        .fetch_all(&self.pool)
+        .await?;
+
+        let mut top_hosts = Vec::with_capacity(host_rows.len());
+        for r in host_rows {
+            let bot_key: i64 = r.try_get("bot_id_key")?;
+            let tok_key: i64 = r.try_get("token_id_key")?;
+            let asn_raw: Option<i64> = r.try_get("asn")?;
+            top_hosts.push(ObservedHostRow {
+                id: r.try_get("id")?,
+                ip: r.try_get("ip")?,
+                hostname: r.try_get("hostname")?,
+                asn: asn_raw.and_then(|v| u32::try_from(v).ok()),
+                as_name: r.try_get("as_name")?,
+                country: r.try_get("country")?,
+                role: r.try_get("role")?,
+                bot_id: if bot_key > 0 { Some(bot_key) } else { None },
+                virtual_token_id: if tok_key > 0 { Some(tok_key) } else { None },
+                last_method: r.try_get("last_method")?,
+                last_target: r.try_get("last_target")?,
+                request_count: r.try_get("request_count")?,
+                blocked_count: r.try_get("blocked_count")?,
+                first_seen_at: r.try_get("first_seen_at")?,
+                last_seen_at: r.try_get("last_seen_at")?,
+            });
+        }
+
+        let dest_rows = sqlx::query(
+            "SELECT
+                 method,
+                 COALESCE(NULLIF(client_host, ''), NULLIF(direction, ''), 'outbound') AS target,
+                 COUNT(*) AS total,
+                 COALESCE(SUM(CASE WHEN decision != 'allowed' THEN 1 ELSE 0 END), 0) AS denied_cnt
+             FROM audit_logs
+             WHERE timestamp >= ?
+             GROUP BY method, target
+             ORDER BY total DESC
+             LIMIT 20",
+        )
+        .bind(&window_start)
+        .fetch_all(&self.pool)
+        .await?;
+
+        let mut top_destinations = Vec::with_capacity(dest_rows.len());
+        for r in dest_rows {
+            top_destinations.push(MethodTargetStat {
+                method: r.try_get("method")?,
+                target: r.try_get("target")?,
+                requests_total: r.try_get("total")?,
+                denied_count: r.try_get("denied_cnt")?,
+            });
+        }
+
+        let sec_rows = sqlx::query(
+            "SELECT id, timestamp, bot_id, virtual_token_id, method, status_code, decision, duration_ms, detail,
+                    client_ip, client_host, client_asn, client_as_name, client_country, direction
+             FROM audit_logs
+             WHERE timestamp >= ? AND decision != 'allowed'
+             ORDER BY id DESC
+             LIMIT 20",
+        )
+        .bind(&window_start)
+        .fetch_all(&self.pool)
+        .await?;
+
+        let mut recent_security_events = Vec::with_capacity(sec_rows.len());
+        for row in sec_rows {
+            let asn_raw: Option<i64> = row.try_get("client_asn")?;
+            recent_security_events.push(AuditLogRow {
+                id: row.try_get("id")?,
+                timestamp: row.try_get("timestamp")?,
+                bot_id: row.try_get("bot_id")?,
+                virtual_token_id: row.try_get("virtual_token_id")?,
+                method: row.try_get("method")?,
+                status_code: row.try_get("status_code")?,
+                decision: row.try_get("decision")?,
+                duration_ms: row.try_get("duration_ms")?,
+                detail: row.try_get("detail")?,
+                client_ip: row.try_get("client_ip")?,
+                client_host: row.try_get("client_host")?,
+                client_asn: asn_raw.and_then(|v| u32::try_from(v).ok()),
+                client_as_name: row.try_get("client_as_name")?,
+                client_country: row.try_get("client_country")?,
+                direction: row.try_get("direction")?,
+            });
+        }
+
+        Ok(DailyReportSummaryDto {
+            generated_at,
+            window_hours: hours,
+            window_start,
+            total_requests: totals.try_get("total_requests")?,
+            allowed_requests: totals.try_get("allowed_requests")?,
+            denied_requests: totals.try_get("denied_requests")?,
+            rate_limited_requests: totals.try_get("rate_limited_requests")?,
+            upstream_errors: totals.try_get("upstream_errors")?,
+            auto_disabled_tokens: totals.try_get("auto_disabled_tokens")?,
+            observed_hosts_total: hosts_count_row.try_get("cnt")?,
+            top_bots,
+            top_tokens,
+            top_hosts,
+            top_destinations,
+            recent_security_events,
+        })
+    }
+
+    async fn get_telegram_security_config(&self) -> Result<TelegramSecurityConfigDto> {
+        let row = sqlx::query(
+            "SELECT alerts_enabled, daily_report_enabled, bot_id, chat_id, message_thread_id,
+                    report_hour_utc, last_report_at, last_report_status, last_report_error, updated_at
+             FROM telegram_security_config WHERE id = 1",
+        )
+        .fetch_optional(&self.pool)
+        .await?;
+
+        match row {
+            Some(r) => {
+                let alerts_int: i64 = r.try_get("alerts_enabled")?;
+                let daily_int: i64 = r.try_get("daily_report_enabled")?;
+                let hour_raw: i64 = r.try_get("report_hour_utc")?;
+                Ok(TelegramSecurityConfigDto {
+                    alerts_enabled: alerts_int != 0,
+                    daily_report_enabled: daily_int != 0,
+                    bot_id: r.try_get("bot_id")?,
+                    chat_id: r.try_get("chat_id")?,
+                    message_thread_id: r.try_get("message_thread_id")?,
+                    report_hour_utc: u8::try_from(hour_raw.clamp(0, 23)).unwrap_or(0),
+                    last_report_at: r.try_get("last_report_at")?,
+                    last_report_status: r.try_get("last_report_status")?,
+                    last_report_error: r.try_get("last_report_error")?,
+                    updated_at: r.try_get("updated_at")?,
+                })
+            }
+            None => Ok(TelegramSecurityConfigDto::default()),
+        }
+    }
+
+    async fn save_telegram_security_config(
+        &self,
+        input: UpdateTelegramSecurityRequest,
+    ) -> Result<TelegramSecurityConfigDto> {
+        let now = now_iso();
+        let hour = i64::from(input.report_hour_utc.min(23));
+        sqlx::query(
+            "INSERT INTO telegram_security_config (
+                 id, alerts_enabled, daily_report_enabled, bot_id, chat_id, message_thread_id,
+                 report_hour_utc, last_report_at, last_report_status, last_report_error, updated_at
+             ) VALUES (1, ?, ?, ?, ?, ?, ?, NULL, '', '', ?)
+             ON CONFLICT(id) DO UPDATE SET
+                 alerts_enabled = excluded.alerts_enabled,
+                 daily_report_enabled = excluded.daily_report_enabled,
+                 bot_id = excluded.bot_id,
+                 chat_id = excluded.chat_id,
+                 message_thread_id = excluded.message_thread_id,
+                 report_hour_utc = excluded.report_hour_utc,
+                 updated_at = excluded.updated_at",
+        )
+        .bind(i64::from(input.alerts_enabled))
+        .bind(i64::from(input.daily_report_enabled))
+        .bind(input.bot_id)
+        .bind(input.chat_id)
+        .bind(input.message_thread_id)
+        .bind(hour)
+        .bind(&now)
+        .execute(&self.pool)
+        .await?;
+
+        self.get_telegram_security_config().await
+    }
+
+    async fn record_daily_report_result(
+        &self,
+        run_at: &str,
+        status: &str,
+        error: &str,
+    ) -> Result<()> {
+        let now = now_iso();
+        sqlx::query(
+            "INSERT INTO telegram_security_config (
+                 id, alerts_enabled, daily_report_enabled, bot_id, chat_id, message_thread_id,
+                 report_hour_utc, last_report_at, last_report_status, last_report_error, updated_at
+             ) VALUES (1, 1, 0, NULL, NULL, NULL, 0, ?, ?, ?, ?)
+             ON CONFLICT(id) DO UPDATE SET
+                 last_report_at = excluded.last_report_at,
+                 last_report_status = excluded.last_report_status,
+                 last_report_error = excluded.last_report_error,
+                 updated_at = excluded.updated_at",
+        )
+        .bind(run_at)
+        .bind(status)
+        .bind(error)
+        .bind(&now)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
 }
 
 fn parse_json_col<T: serde::de::DeserializeOwned>(row: &SqliteRow, col: &str) -> Result<T> {
@@ -1034,6 +1505,9 @@ mod tests {
                 allow_methods: vec!["sendMessage".into()],
                 deny_methods: vec!["logOut".into()],
                 allowed_chat_ids: vec![-100123],
+                allowed_ips: vec![],
+                allowed_asns: vec![],
+                auto_block_on_blacklist: false,
                 allow_file_download: true,
                 rate_limit_rps: 10,
                 rate_limit_burst: 20,
@@ -1137,6 +1611,12 @@ mod tests {
                 decision: "allow".into(),
                 duration_ms: i,
                 detail: String::new(),
+                client_ip: "127.0.0.1".into(),
+                client_host: "localhost".into(),
+                client_asn: None,
+                client_as_name: "Loopback".into(),
+                client_country: String::new(),
+                direction: "outbound".into(),
             })
             .await
             .unwrap();

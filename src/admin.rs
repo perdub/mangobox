@@ -6,12 +6,15 @@ use std::time::{Duration, Instant};
 use axum::extract::{ConnectInfo, Path, Query, Request, State};
 use axum::http::{header, HeaderMap, Method, StatusCode};
 use axum::middleware::{self, Next};
+use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, patch, post};
 use axum::{Json, Router};
 use chrono::{Duration as ChronoDuration, Utc};
+use futures_util::stream::{self, Stream};
 use rust_embed::RustEmbed;
 use serde::{Deserialize, Serialize};
+use std::convert::Infallible;
 use tokio::sync::Mutex;
 
 use crate::backup;
@@ -22,10 +25,13 @@ use crate::janitor;
 use crate::models::{
     sha256_hex, AdminStatusDto, AppState, AuditLogQuery, BotPublicDto, CreateBotInput,
     CreateBotRequest, CreateTokenInput, CreateTokenRequest, CreatedTokenDto, IngressMode,
-    LoginRequest, ReplayUpdateRequest, TokenPublicDto, UpdateBotPatch, UpdateBotRequest,
-    UpdateMode, UpdateTelegramBackupRequest, UpdateTokenPatch,
+    LoginRequest, ObservedHostQuery, ReplayUpdateRequest, TokenPublicDto, UpdateBotPatch,
+    UpdateBotRequest, UpdateMode, UpdateTelegramBackupRequest, UpdateTelegramSecurityRequest,
+    UpdateTokenPatch,
 };
+use crate::net_info::extract_client_info;
 use crate::redact::redact_tokens;
+use crate::report;
 
 const SESSION_COOKIE_NAME: &str = "mangobox_session";
 const TELEGRAM_CLOUD_API_BASE: &str = "https://api.telegram.org";
@@ -119,6 +125,7 @@ pub fn admin_router_with_cloud_url(state: AppState, cloud_api_url: String) -> Ro
 
     let protected_api = Router::new()
         .route("/status", get(handle_status))
+        .route("/status/stream", get(handle_status_stream))
         .route("/bots", get(handle_list_bots).post(handle_create_bot))
         .route(
             "/bots/{id}",
@@ -148,6 +155,14 @@ pub fn admin_router_with_cloud_url(state: AppState, cloud_api_url: String) -> Ro
             "/maintenance/telegram-backup/run",
             post(handle_run_telegram_backup),
         )
+        .route("/security/hosts", get(handle_list_observed_hosts))
+        .route("/security/summary", get(handle_security_summary))
+        .route(
+            "/security/config",
+            get(handle_get_security_config).put(handle_put_security_config),
+        )
+        .route("/reports/daily.pdf", get(handle_download_daily_pdf))
+        .route("/reports/daily/send", post(handle_send_daily_pdf))
         .layer(middleware::from_fn_with_state(
             admin_state.clone(),
             require_admin_auth,
@@ -320,21 +335,18 @@ async fn handle_logout(State(state): State<AdminState>, headers: HeaderMap) -> R
         .into_response()
 }
 
-async fn handle_status(State(state): State<AdminState>) -> Response {
+async fn build_status_dto(app: &AppState, tg_cache_bytes: u64) -> AdminStatusDto {
     let uptime_secs =
-        u64::try_from((Utc::now() - state.app.started_at).num_seconds().max(0)).unwrap_or(0);
-    let supervisor = state.app.supervisor_status.read().await.clone();
+        u64::try_from((Utc::now() - app.started_at).num_seconds().max(0)).unwrap_or(0);
+    let supervisor = app.supervisor_status.read().await.clone();
     let (bots_count, tokens_count) = {
-        let cache = state.app.store.cache().read().await;
+        let cache = app.store.cache().read().await;
         (cache.bots_by_id.len(), cache.tokens_by_id.len())
     };
-    let tg_cache_bytes = janitor::calculate_dir_size(&state.app.config.tg_data_dir)
-        .await
-        .unwrap_or(0);
-    let m = &state.app.metrics;
+    let m = &app.metrics;
     use std::sync::atomic::Ordering;
 
-    Json(AdminStatusDto {
+    AdminStatusDto {
         uptime_secs,
         supervisor,
         bots_count,
@@ -346,9 +358,41 @@ async fn handle_status(State(state): State<AdminState>) -> Response {
         updates_received: m.updates_received.load(Ordering::Relaxed),
         updates_dispatched: m.updates_dispatched.load(Ordering::Relaxed),
         tg_cache_bytes,
-        public_base_url: state.app.config.public_base_url.clone(),
-    })
-    .into_response()
+        public_base_url: app.config.public_base_url.clone(),
+    }
+}
+
+async fn handle_status(State(state): State<AdminState>) -> Response {
+    let tg_cache_bytes = janitor::calculate_dir_size(&state.app.config.tg_data_dir)
+        .await
+        .unwrap_or(0);
+    Json(build_status_dto(&state.app, tg_cache_bytes).await).into_response()
+}
+
+async fn handle_status_stream(
+    State(state): State<AdminState>,
+) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+    let stream = stream::unfold(
+        (state.app, 0_u64, 0_u64),
+        |(app, tick, last_disk)| async move {
+            if tick > 0 {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+            let disk_bytes = if tick % 10 == 0 {
+                janitor::calculate_dir_size(&app.config.tg_data_dir)
+                    .await
+                    .unwrap_or(last_disk)
+            } else {
+                last_disk
+            };
+            let dto = build_status_dto(&app, disk_bytes).await;
+            let json = serde_json::to_string(&dto).unwrap_or_else(|_| "{}".to_string());
+            let event = Event::default().event("status").data(json);
+            Some((Ok(event), (app, tick + 1, disk_bytes)))
+        },
+    );
+
+    Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(15)))
 }
 
 async fn handle_list_bots(State(state): State<AdminState>) -> Response {
@@ -599,6 +643,11 @@ async fn handle_create_token(
             .deny_methods
             .unwrap_or_else(|| cfg.default_deny_methods.clone()),
         allowed_chat_ids: req.allowed_chat_ids,
+        allowed_ips: req.allowed_ips,
+        allowed_asns: req.allowed_asns,
+        auto_block_on_blacklist: req
+            .auto_block_on_blacklist
+            .unwrap_or(cfg.auto_block_on_blacklist),
         allow_file_download: req.allow_file_download.unwrap_or(true),
         rate_limit_rps: req.rate_limit_rps.unwrap_or(cfg.default_rate_limit_rps),
         rate_limit_burst: req.rate_limit_burst.unwrap_or(cfg.default_rate_limit_burst),
@@ -882,6 +931,132 @@ async fn handle_run_telegram_backup(State(state): State<AdminState>) -> Response
     Json(result).into_response()
 }
 
+#[derive(Debug, Clone, Deserialize)]
+struct SummaryQuery {
+    window_hours: Option<u32>,
+}
+
+async fn handle_list_observed_hosts(
+    State(state): State<AdminState>,
+    Query(q): Query<ObservedHostQuery>,
+) -> Response {
+    match state.app.store.query_observed_hosts(q).await {
+        Ok(rows) => Json(rows).into_response(),
+        Err(err) => json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Observed hosts query failed: {err}"),
+        ),
+    }
+}
+
+async fn handle_security_summary(
+    State(state): State<AdminState>,
+    Query(q): Query<SummaryQuery>,
+) -> Response {
+    let window = q.window_hours.unwrap_or(24).clamp(1, 168);
+    match state.app.store.get_daily_report_summary(window).await {
+        Ok(summary) => Json(summary).into_response(),
+        Err(err) => json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Security summary failed: {err}"),
+        ),
+    }
+}
+
+async fn handle_get_security_config(State(state): State<AdminState>) -> Response {
+    match state.app.store.get_telegram_security_config().await {
+        Ok(cfg) => Json(cfg).into_response(),
+        Err(err) => json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Failed to load security config: {err}"),
+        ),
+    }
+}
+
+async fn handle_put_security_config(
+    State(state): State<AdminState>,
+    Json(req): Json<UpdateTelegramSecurityRequest>,
+) -> Response {
+    if let Some(bot_id) = req.bot_id {
+        let bot_exists = state
+            .app
+            .store
+            .cache()
+            .read()
+            .await
+            .bots_by_id
+            .contains_key(&bot_id);
+        if !bot_exists {
+            return json_error(
+                StatusCode::BAD_REQUEST,
+                format!("Bot #{bot_id} does not exist"),
+            );
+        }
+    }
+
+    match state.app.store.save_telegram_security_config(req).await {
+        Ok(cfg) => {
+            state.app.report_notify.notify_waiters();
+            Json(cfg).into_response()
+        }
+        Err(err) => json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Failed to save security config: {err}"),
+        ),
+    }
+}
+
+async fn handle_download_daily_pdf(
+    State(state): State<AdminState>,
+    Query(q): Query<SummaryQuery>,
+) -> Response {
+    let window = q.window_hours.unwrap_or(24).clamp(1, 168);
+    let summary = match state.app.store.get_daily_report_summary(window).await {
+        Ok(s) => s,
+        Err(err) => {
+            return json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("Failed to aggregate report data: {err}"),
+            )
+        }
+    };
+
+    let uptime_secs = (Utc::now() - state.app.started_at).num_seconds().max(0) as u64;
+    let pdf_bytes = report::build_daily_report_pdf(&summary, uptime_secs);
+    let filename = format!("mangobox-report-{}.pdf", Utc::now().format("%Y%m%d-%H%M"));
+    let disposition = format!("attachment; filename=\"{filename}\"");
+
+    (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "application/pdf".to_string()),
+            (header::CONTENT_DISPOSITION, disposition),
+            (header::CACHE_CONTROL, "no-store".to_string()),
+        ],
+        pdf_bytes,
+    )
+        .into_response()
+}
+
+async fn handle_send_daily_pdf(State(state): State<AdminState>) -> Response {
+    let sec_cfg = state.app.store.get_telegram_security_config().await.ok();
+    let backup_cfg = state.app.store.get_telegram_backup_config().await.ok();
+    let has_bot = sec_cfg.as_ref().and_then(|c| c.bot_id).is_some()
+        || backup_cfg.as_ref().and_then(|b| b.bot_id).is_some();
+    let has_chat = sec_cfg.as_ref().and_then(|c| c.chat_id).is_some()
+        || backup_cfg.as_ref().and_then(|b| b.chat_id).is_some();
+
+    if !has_bot || !has_chat {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "Configure bot_id and chat_id in Security / Report settings (or Telegram Backup) first",
+        );
+    }
+
+    let res = report::send_daily_pdf_report(&state.app, 24).await;
+    Json(res).into_response()
+}
+
 async fn handle_ui_index() -> Response {
     serve_embedded("index.html")
 }
@@ -1072,26 +1247,7 @@ fn build_session_cookie(value: &str, max_age: i64, secure: bool) -> String {
 }
 
 fn resolve_client_ip(headers: &HeaderMap, peer: Option<IpAddr>, trust_proxy: bool) -> String {
-    if trust_proxy {
-        if let Some(xff) = headers.get("X-Forwarded-For").and_then(|v| v.to_str().ok()) {
-            if let Some(first) = xff
-                .split(',')
-                .next()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                return first.to_string();
-            }
-        }
-        if let Some(xri) = headers.get("X-Real-IP").and_then(|v| v.to_str().ok()) {
-            let trimmed = xri.trim();
-            if !trimmed.is_empty() {
-                return trimmed.to_string();
-            }
-        }
-    }
-    peer.map(|ip| ip.to_string())
-        .unwrap_or_else(|| "unknown".to_string())
+    extract_client_info(headers, peer, trust_proxy).ip
 }
 
 const MAX_TRACKED_LOGIN_IPS: usize = 4096;

@@ -238,6 +238,15 @@ Every environment variable supports Docker Secrets via `<NAME>_FILE` (for exampl
 | `MANGOBOX_BACKUP_TG_CHAT_ID` | *(unset)* | Target Telegram channel/chat ID (e.g. `-1001234567890`) for backups. |
 | `MANGOBOX_BACKUP_TG_THREAD_ID` | *(unset)* | Optional supergroup forum topic (`message_thread_id`) for backups. |
 | `MANGOBOX_BACKUP_TG_INTERVAL_HOURS` | `24` | Scheduled Telegram backup interval in hours (`>= 1`). |
+| `MANGOBOX_ASN_LOOKUP_ENABLED` | `true` | Enable cached async ASN and reverse-DNS PTR enrichment for caller IPs. |
+| `MANGOBOX_ASN_LOOKUP_URL` | `https://api.iptoasn.com/v1/as/ip/{ip}` | JSON ASN lookup endpoint template (`{ip}` placeholder). |
+| `MANGOBOX_AUTO_BLOCK_ON_BLACKLIST` | `true` | Default `auto_block_on_blacklist` flag for newly created virtual tokens (auto-disables key on blacklisted methods + sends Telegram alert). |
+| `MANGOBOX_ALERT_TG_ENABLED` | `true` | Enable instant Telegram security alerts on token lockdown or IP/ASN denials. |
+| `MANGOBOX_REPORT_TG_ENABLED` | `false` | Enable scheduled daily 24h traffic & security PDF reports sent to Telegram. |
+| `MANGOBOX_REPORT_TG_BOT_ID` | *(unset)* | Optional override bot `id` / `tg_bot_id` for alerts & PDF reports (defaults to backup bot). |
+| `MANGOBOX_REPORT_TG_CHAT_ID` | *(unset)* | Optional override chat/channel ID for alerts & PDF reports (defaults to backup chat). |
+| `MANGOBOX_REPORT_TG_THREAD_ID` | *(unset)* | Optional supergroup topic ID for alerts & PDF reports. |
+| `MANGOBOX_REPORT_TG_HOUR_UTC` | `0` | UTC hour (`0`–`23`) to send the daily 24h PDF report. |
 
 ---
 

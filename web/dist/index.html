@@ -1,13 +1,22 @@
 <!doctype html>
-<html lang="en" class="dark">
+<html lang="en" data-theme="light">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>MangoBox — Telegram Bot API Gateway</title>
-    <script type="module" crossorigin src="/admin/assets/index-BXuDyUBa.js"></script>
-    <link rel="stylesheet" crossorigin href="/admin/assets/index-BkTwZp-n.css">
+    <title>MangoBox - Telegram Bot API Gateway</title>
+    <script>
+      try {
+        var t = localStorage.getItem('mangobox_theme');
+        if (t !== 'light' && t !== 'dark') {
+          t = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+        }
+        document.documentElement.setAttribute('data-theme', t);
+      } catch (e) {}
+    </script>
+    <script type="module" crossorigin src="/admin/assets/index-BDNEi0cl.js"></script>
+    <link rel="stylesheet" crossorigin href="/admin/assets/index-Cwk9O7BA.css">
   </head>
-  <body class="bg-[#0B0D14] text-slate-100 antialiased selection:bg-[#F472B6]/30 selection:text-white">
+  <body class="antialiased">
     <div id="root"></div>
   </body>
 </html>

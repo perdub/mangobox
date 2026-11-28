@@ -97,6 +97,12 @@ pub struct VirtualTokenRecord {
     pub allow_methods: Vec<String>,
     pub deny_methods: Vec<String>,
     pub allowed_chat_ids: Vec<i64>,
+    #[serde(default)]
+    pub allowed_ips: Vec<String>,
+    #[serde(default)]
+    pub allowed_asns: Vec<u32>,
+    #[serde(default)]
+    pub auto_block_on_blacklist: bool,
     pub allow_file_download: bool,
     pub rate_limit_rps: u32,
     pub rate_limit_burst: u32,
@@ -235,6 +241,9 @@ pub struct CreateTokenInput {
     pub allow_methods: Vec<String>,
     pub deny_methods: Vec<String>,
     pub allowed_chat_ids: Vec<i64>,
+    pub allowed_ips: Vec<String>,
+    pub allowed_asns: Vec<u32>,
+    pub auto_block_on_blacklist: bool,
     pub allow_file_download: bool,
     pub rate_limit_rps: u32,
     pub rate_limit_burst: u32,
@@ -255,6 +264,9 @@ pub struct UpdateTokenPatch {
     pub allow_methods: Option<Vec<String>>,
     pub deny_methods: Option<Vec<String>>,
     pub allowed_chat_ids: Option<Vec<i64>>,
+    pub allowed_ips: Option<Vec<String>>,
+    pub allowed_asns: Option<Vec<u32>>,
+    pub auto_block_on_blacklist: Option<bool>,
     pub allow_file_download: Option<bool>,
     pub rate_limit_rps: Option<u32>,
     pub rate_limit_burst: Option<u32>,
@@ -281,6 +293,22 @@ pub struct NewAuditLog {
     pub decision: String,
     pub duration_ms: i64,
     pub detail: String,
+    #[serde(default)]
+    pub client_ip: String,
+    #[serde(default)]
+    pub client_host: String,
+    #[serde(default)]
+    pub client_asn: Option<u32>,
+    #[serde(default)]
+    pub client_as_name: String,
+    #[serde(default)]
+    pub client_country: String,
+    #[serde(default = "default_outbound_direction")]
+    pub direction: String,
+}
+
+fn default_outbound_direction() -> String {
+    "outbound".to_string()
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -288,6 +316,7 @@ pub struct AuditLogQuery {
     pub bot_id: Option<i64>,
     pub virtual_token_id: Option<i64>,
     pub decision: Option<String>,
+    pub client_ip: Option<String>,
     pub limit: Option<i64>,
     pub offset: Option<i64>,
 }
@@ -303,6 +332,12 @@ pub struct AuditLogRow {
     pub decision: String,
     pub duration_ms: i64,
     pub detail: String,
+    pub client_ip: String,
+    pub client_host: String,
+    pub client_asn: Option<u32>,
+    pub client_as_name: String,
+    pub client_country: String,
+    pub direction: String,
 }
 
 // --- Admin HTTP API DTOs ---
@@ -358,6 +393,12 @@ pub struct TokenPublicDto {
     pub allow_methods: Vec<String>,
     pub deny_methods: Vec<String>,
     pub allowed_chat_ids: Vec<i64>,
+    #[serde(default)]
+    pub allowed_ips: Vec<String>,
+    #[serde(default)]
+    pub allowed_asns: Vec<u32>,
+    #[serde(default)]
+    pub auto_block_on_blacklist: bool,
     pub allow_file_download: bool,
     pub rate_limit_rps: u32,
     pub rate_limit_burst: u32,
@@ -391,6 +432,9 @@ impl TokenPublicDto {
             allow_methods: rec.allow_methods.clone(),
             deny_methods: rec.deny_methods.clone(),
             allowed_chat_ids: rec.allowed_chat_ids.clone(),
+            allowed_ips: rec.allowed_ips.clone(),
+            allowed_asns: rec.allowed_asns.clone(),
+            auto_block_on_blacklist: rec.auto_block_on_blacklist,
             allow_file_download: rec.allow_file_download,
             rate_limit_rps: rec.rate_limit_rps,
             rate_limit_burst: rec.rate_limit_burst,
@@ -453,6 +497,11 @@ pub struct CreateTokenRequest {
     pub deny_methods: Option<Vec<String>>,
     #[serde(default)]
     pub allowed_chat_ids: Vec<i64>,
+    #[serde(default)]
+    pub allowed_ips: Vec<String>,
+    #[serde(default)]
+    pub allowed_asns: Vec<u32>,
+    pub auto_block_on_blacklist: Option<bool>,
     pub allow_file_download: Option<bool>,
     pub rate_limit_rps: Option<u32>,
     pub rate_limit_burst: Option<u32>,
@@ -558,6 +607,149 @@ pub struct TelegramBackupRunResultDto {
     pub file_size_bytes: u64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ObservedHostRow {
+    pub id: i64,
+    pub ip: String,
+    pub hostname: String,
+    pub asn: Option<u32>,
+    pub as_name: String,
+    pub country: String,
+    pub role: String,
+    pub bot_id: Option<i64>,
+    pub virtual_token_id: Option<i64>,
+    pub last_method: String,
+    pub last_target: String,
+    pub request_count: i64,
+    pub blocked_count: i64,
+    pub first_seen_at: String,
+    pub last_seen_at: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct ObservedHostQuery {
+    pub role: Option<String>,
+    pub bot_id: Option<i64>,
+    pub limit: Option<i64>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ObservedHostUpsert {
+    pub ip: String,
+    pub hostname: String,
+    pub asn: Option<u32>,
+    pub as_name: String,
+    pub country: String,
+    pub role: String,
+    pub bot_id: Option<i64>,
+    pub virtual_token_id: Option<i64>,
+    pub method: String,
+    pub target: String,
+    pub blocked: bool,
+    pub seen_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TelegramSecurityConfigDto {
+    pub alerts_enabled: bool,
+    pub daily_report_enabled: bool,
+    pub bot_id: Option<i64>,
+    pub chat_id: Option<i64>,
+    pub message_thread_id: Option<i64>,
+    pub report_hour_utc: u8,
+    pub last_report_at: Option<String>,
+    pub last_report_status: String,
+    pub last_report_error: String,
+    pub updated_at: String,
+}
+
+impl Default for TelegramSecurityConfigDto {
+    fn default() -> Self {
+        Self {
+            alerts_enabled: true,
+            daily_report_enabled: false,
+            bot_id: None,
+            chat_id: None,
+            message_thread_id: None,
+            report_hour_utc: 0,
+            last_report_at: None,
+            last_report_status: String::new(),
+            last_report_error: String::new(),
+            updated_at: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct UpdateTelegramSecurityRequest {
+    pub alerts_enabled: bool,
+    pub daily_report_enabled: bool,
+    pub bot_id: Option<i64>,
+    pub chat_id: Option<i64>,
+    pub message_thread_id: Option<i64>,
+    pub report_hour_utc: u8,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DailyReportRunResultDto {
+    pub ok: bool,
+    pub status: String,
+    pub error: String,
+    pub sent_at: String,
+    pub pdf_size_bytes: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct BotActivityStat {
+    pub bot_id: Option<i64>,
+    pub bot_name: String,
+    pub username: String,
+    pub requests_total: i64,
+    pub allowed_count: i64,
+    pub denied_count: i64,
+    pub rate_limited_count: i64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct TokenActivityStat {
+    pub virtual_token_id: Option<i64>,
+    pub token_name: String,
+    pub token_prefix: String,
+    pub bot_name: String,
+    pub enabled: bool,
+    pub requests_total: i64,
+    pub allowed_count: i64,
+    pub denied_count: i64,
+    pub rate_limited_count: i64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct MethodTargetStat {
+    pub method: String,
+    pub target: String,
+    pub requests_total: i64,
+    pub denied_count: i64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct DailyReportSummaryDto {
+    pub generated_at: String,
+    pub window_hours: u32,
+    pub window_start: String,
+    pub total_requests: i64,
+    pub allowed_requests: i64,
+    pub denied_requests: i64,
+    pub rate_limited_requests: i64,
+    pub upstream_errors: i64,
+    pub auto_disabled_tokens: i64,
+    pub observed_hosts_total: i64,
+    pub top_bots: Vec<BotActivityStat>,
+    pub top_tokens: Vec<TokenActivityStat>,
+    pub top_hosts: Vec<ObservedHostRow>,
+    pub top_destinations: Vec<MethodTargetStat>,
+    pub recent_security_events: Vec<AuditLogRow>,
+}
+
 #[derive(Debug, Default)]
 pub struct Metrics {
     pub requests_total: AtomicU64,
@@ -571,6 +763,8 @@ pub struct Metrics {
     pub webhook_deliveries_err: AtomicU64,
     pub file_downloads_total: AtomicU64,
     pub audit_dropped: AtomicU64,
+    pub security_blocks: AtomicU64,
+    pub tokens_auto_blocked: AtomicU64,
 }
 
 #[async_trait]
@@ -637,6 +831,28 @@ pub trait StoreApi: Send + Sync {
         status: &str,
         error: &str,
     ) -> anyhow::Result<()>;
+
+    async fn upsert_observed_host(&self, item: ObservedHostUpsert) -> anyhow::Result<()>;
+    async fn query_observed_hosts(
+        &self,
+        q: ObservedHostQuery,
+    ) -> anyhow::Result<Vec<ObservedHostRow>>;
+    async fn get_daily_report_summary(
+        &self,
+        window_hours: u32,
+    ) -> anyhow::Result<DailyReportSummaryDto>;
+
+    async fn get_telegram_security_config(&self) -> anyhow::Result<TelegramSecurityConfigDto>;
+    async fn save_telegram_security_config(
+        &self,
+        input: UpdateTelegramSecurityRequest,
+    ) -> anyhow::Result<TelegramSecurityConfigDto>;
+    async fn record_daily_report_result(
+        &self,
+        run_at: &str,
+        status: &str,
+        error: &str,
+    ) -> anyhow::Result<()>;
 }
 
 #[async_trait]
@@ -680,6 +896,9 @@ pub struct AppState {
     pub supervisor_status: Arc<RwLock<SupervisorStatus>>,
     pub audit_tx: mpsc::Sender<NewAuditLog>,
     pub backup_notify: Arc<Notify>,
+    pub report_notify: Arc<Notify>,
+    pub ip_enricher: Arc<crate::net_info::IpEnricher>,
+    pub alert_cooldowns: Arc<tokio::sync::Mutex<HashMap<String, std::time::Instant>>>,
     pub started_at: DateTime<Utc>,
 }
 

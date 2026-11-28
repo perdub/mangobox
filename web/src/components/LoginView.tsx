@@ -1,8 +1,8 @@
-import React, { useState } from 'react';
-import { Lock, ShieldCheck, Terminal } from 'lucide-react';
+import { useState, type FormEvent } from 'react';
+import { Lock, LogIn, ShieldCheck } from 'lucide-react';
 import { api, ApiError } from '../api';
 import { useI18n } from '../i18n';
-import { Button, Card, Field, Input, LangToggle } from './ui';
+import { Button, Card, Field, Input, LangToggle, ThemeToggle } from './ui';
 
 export function LoginView({ onSuccess }: { onSuccess: () => void }) {
   const { t } = useI18n();
@@ -11,7 +11,7 @@ export function LoginView({ onSuccess }: { onSuccess: () => void }) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  async function handleSubmit(e: React.FormEvent) {
+  const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setError(null);
     setLoading(true);
@@ -19,82 +19,97 @@ export function LoginView({ onSuccess }: { onSuccess: () => void }) {
       await api.login(username.trim(), password);
       onSuccess();
     } catch (err) {
-      if (err instanceof ApiError) {
-        setError(err.status === 401 ? t.login.invalidCredentials : err.message);
+      if (err instanceof ApiError && err.status === 401) {
+        setError(t.login.invalidCredentials);
+      } else if (err instanceof Error) {
+        setError(err.message);
       } else {
         setError(t.login.networkError);
       }
     } finally {
       setLoading(false);
     }
-  }
+  };
 
   return (
-    <div className="relative min-h-screen bg-[#0B0D14] flex flex-col items-center justify-center p-4">
-      <div className="absolute top-4 right-4">
+    <div className="min-h-screen flex flex-col justify-between bg-surface px-4 py-6 text-on-surface">
+      <div className="mx-auto flex w-full max-w-5xl items-center justify-end gap-2">
+        <ThemeToggle />
         <LangToggle />
       </div>
 
-      <div className="w-full max-w-md space-y-6">
-        <div className="flex flex-col items-center text-center">
-          <div className="mb-4 flex h-12 w-12 items-center justify-center rounded-2xl border border-[#F59E0B]/40 bg-[#F59E0B]/10 shadow-lg shadow-[#F59E0B]/10">
-            <Terminal className="h-6 w-6 text-[#F59E0B]" />
+      <div className="mx-auto w-full max-w-md my-auto py-8">
+        <div className="mb-7 text-center">
+          <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-2xl bg-primary-container text-on-primary-container shadow-m3-1">
+            <ShieldCheck className="h-6 w-6" />
           </div>
-          <div className="flex items-center gap-2">
-            <h1 className="text-2xl font-bold tracking-tight text-white">MangoBox</h1>
-            <span className="rounded border border-[#F472B6]/30 bg-[#F472B6]/10 px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-[#F472B6]">
+          <div className="flex items-center justify-center gap-2">
+            <h1 className="text-2xl font-semibold tracking-tight text-on-surface">
+              MangoBox
+            </h1>
+            <span className="rounded-full border border-primary/25 bg-primary-container px-2.5 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-on-primary-container">
               {t.login.adminBadge}
             </span>
           </div>
-          <p className="mt-1.5 text-xs text-slate-400">{t.login.subtitle}</p>
+          <p className="mt-1.5 text-sm text-on-surface-variant">{t.login.subtitle}</p>
         </div>
 
-        <Card className="p-6">
+        <Card className="p-6 sm:p-7 shadow-m3-2">
+          <div className="mb-5 flex items-center gap-2 text-sm font-semibold text-on-surface">
+            <Lock className="h-4 w-4 text-primary" />
+            <span>{t.login.heading}</span>
+          </div>
+
           <form onSubmit={handleSubmit} className="space-y-4">
-            <div className="flex items-center gap-2 border-b border-[#22283A] pb-3">
-              <Lock className="h-4 w-4 text-[#38BDF8]" />
-              <span className="text-sm font-medium text-slate-200">{t.login.heading}</span>
-            </div>
-
-            {error && (
-              <div className="rounded-lg border border-[#FB7185]/40 bg-[#FB7185]/10 px-3 py-2 text-xs text-[#FB7185]">
-                {error}
-              </div>
-            )}
-
-            <Field label={t.login.username}>
+            <Field label={t.login.username} htmlFor="login-username">
               <Input
-                type="text"
+                id="login-username"
                 autoComplete="username"
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
-                placeholder="admin"
                 required
               />
             </Field>
 
-            <Field label={t.login.password}>
+            <Field label={t.login.password} htmlFor="login-password">
               <Input
+                id="login-password"
                 type="password"
                 autoComplete="current-password"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                placeholder="••••••••••••"
                 required
+                autoFocus
               />
             </Field>
 
-            <Button type="submit" variant="primary" className="w-full" disabled={loading}>
-              {loading ? t.login.authenticating : t.login.signIn}
+            {error && (
+              <div
+                role="alert"
+                className="rounded-xl border border-on-error-container/25 bg-error-container px-3.5 py-2.5 text-xs font-medium text-on-error-container"
+              >
+                {error}
+              </div>
+            )}
+
+            <Button
+              type="submit"
+              variant="primary"
+              className="w-full"
+              disabled={loading || !username.trim() || !password}
+            >
+              <LogIn className="h-4 w-4" />
+              <span>{loading ? t.login.authenticating : t.login.signIn}</span>
             </Button>
           </form>
-        </Card>
 
-        <div className="flex items-center justify-center gap-2 text-[11px] text-slate-500">
-          <ShieldCheck className="h-3.5 w-3.5 text-[#34D399]" />
-          <span>{t.login.securityNote}</span>
-        </div>
+          <p className="mt-5 border-t border-outline-variant/60 pt-4 text-center text-[11px] text-on-surface-variant">
+            {t.login.securityNote}
+          </p>
+        </Card>
       </div>
+
+      <div />
     </div>
   );
 }

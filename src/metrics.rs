@@ -123,6 +123,16 @@ async fn handle_metrics(State(state): State<AppState>) -> Response {
             "Dropped audit log entries",
             &m.audit_dropped,
         ),
+        (
+            "mangobox_security_blocks_total",
+            "Blocked requests due to IP/ASN/blacklist security rules",
+            &m.security_blocks,
+        ),
+        (
+            "mangobox_tokens_auto_blocked_total",
+            "Virtual tokens auto-disabled by blacklist triggers",
+            &m.tokens_auto_blocked,
+        ),
     ];
 
     for (name, help, atomic) in counters {

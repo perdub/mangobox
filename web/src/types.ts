@@ -61,6 +61,9 @@ export interface TokenPublicDto {
   allow_methods: string[];
   deny_methods: string[];
   allowed_chat_ids: number[];
+  allowed_ips: string[];
+  allowed_asns: number[];
+  auto_block_on_blacklist: boolean;
   allow_file_download: boolean;
   rate_limit_rps: number;
   rate_limit_burst: number;
@@ -90,6 +93,9 @@ export interface CreateTokenRequest {
   allow_methods?: string[];
   deny_methods?: string[];
   allowed_chat_ids?: number[];
+  allowed_ips?: string[];
+  allowed_asns?: number[];
+  auto_block_on_blacklist?: boolean;
   allow_file_download?: boolean;
   rate_limit_rps?: number;
   rate_limit_burst?: number;
@@ -109,6 +115,9 @@ export interface UpdateTokenPatch {
   allow_methods?: string[];
   deny_methods?: string[];
   allowed_chat_ids?: number[];
+  allowed_ips?: string[];
+  allowed_asns?: number[];
+  auto_block_on_blacklist?: boolean;
   allow_file_download?: boolean;
   rate_limit_rps?: number;
   rate_limit_burst?: number;
@@ -153,12 +162,19 @@ export interface AuditLogRow {
   decision: string;
   duration_ms: number;
   detail: string;
+  client_ip: string;
+  client_host: string;
+  client_asn: number | null;
+  client_as_name: string;
+  client_country: string;
+  direction: string;
 }
 
 export interface AuditQueryParams {
   bot_id?: number;
   virtual_token_id?: number;
   decision?: string;
+  client_ip?: string;
   limit?: number;
   offset?: number;
 }
@@ -197,10 +213,112 @@ export interface TelegramBackupRunResultDto {
   file_size_bytes: number;
 }
 
+export interface ObservedHostRow {
+  id: number;
+  ip: string;
+  hostname: string;
+  asn: number | null;
+  as_name: string;
+  country: string;
+  role: 'api_client' | 'update_sender' | 'webhook_target' | string;
+  bot_id: number | null;
+  virtual_token_id: number | null;
+  last_method: string;
+  last_target: string;
+  request_count: number;
+  blocked_count: number;
+  first_seen_at: string;
+  last_seen_at: string;
+}
+
+export interface ObservedHostQueryParams {
+  role?: string;
+  bot_id?: number;
+  limit?: number;
+}
+
+export interface TelegramSecurityConfigDto {
+  alerts_enabled: boolean;
+  daily_report_enabled: boolean;
+  bot_id: number | null;
+  chat_id: number | null;
+  message_thread_id: number | null;
+  report_hour_utc: number;
+  last_report_at: string | null;
+  last_report_status: string;
+  last_report_error: string;
+  updated_at: string;
+}
+
+export interface UpdateTelegramSecurityRequest {
+  alerts_enabled: boolean;
+  daily_report_enabled: boolean;
+  bot_id: number | null;
+  chat_id: number | null;
+  message_thread_id: number | null;
+  report_hour_utc: number;
+}
+
+export interface DailyReportRunResultDto {
+  ok: boolean;
+  status: string;
+  error: string;
+  sent_at: string;
+  pdf_size_bytes: number;
+}
+
+export interface BotActivityStat {
+  bot_id: number | null;
+  bot_name: string;
+  username: string;
+  requests_total: number;
+  allowed_count: number;
+  denied_count: number;
+  rate_limited_count: number;
+}
+
+export interface TokenActivityStat {
+  virtual_token_id: number | null;
+  token_name: string;
+  token_prefix: string;
+  bot_name: string;
+  enabled: boolean;
+  requests_total: number;
+  allowed_count: number;
+  denied_count: number;
+  rate_limited_count: number;
+}
+
+export interface MethodTargetStat {
+  method: string;
+  target: string;
+  requests_total: number;
+  denied_count: number;
+}
+
+export interface DailyReportSummaryDto {
+  generated_at: string;
+  window_hours: number;
+  window_start: string;
+  total_requests: number;
+  allowed_requests: number;
+  denied_requests: number;
+  rate_limited_requests: number;
+  upstream_errors: number;
+  auto_disabled_tokens: number;
+  observed_hosts_total: number;
+  top_bots: BotActivityStat[];
+  top_tokens: TokenActivityStat[];
+  top_hosts: ObservedHostRow[];
+  top_destinations: MethodTargetStat[];
+  recent_security_events: AuditLogRow[];
+}
+
 export type NavTab =
   | 'dashboard'
   | 'bots'
   | 'tokens'
+  | 'security'
   | 'updates'
   | 'audit'
   | 'maintenance';

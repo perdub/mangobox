@@ -181,8 +181,8 @@ export function MaintenanceTab({
   return (
     <div className="space-y-5">
       <div>
-        <h2 className="text-lg font-semibold text-white">{t.maintenance.title}</h2>
-        <p className="text-xs text-slate-400">{t.maintenance.subtitle}</p>
+        <h2 className="text-lg font-semibold text-on-surface">{t.maintenance.title}</h2>
+        <p className="text-xs text-on-surface-variant">{t.maintenance.subtitle}</p>
       </div>
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
@@ -191,37 +191,37 @@ export function MaintenanceTab({
           <div>
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
-                <HardDrive className="h-4 w-4 text-[#F472B6]" />
-                <h3 className="text-sm font-semibold text-white">
+                <HardDrive className="h-4 w-4 text-primary" />
+                <h3 className="text-sm font-semibold text-on-surface">
                   {t.maintenance.janitorTitle}
                 </h3>
               </div>
-              <Badge tone="pink">
-                {status ? formatBytes(status.tg_cache_bytes, lang) : '—'}
+              <Badge tone="primary">
+                {status ? formatBytes(status.tg_cache_bytes, lang) : '-'}
               </Badge>
             </div>
-            <p className="mt-2 text-xs text-slate-400">
+            <p className="mt-2 text-xs text-on-surface-variant">
               {t.maintenance.janitorDescBefore}{' '}
-              <code className="font-mono text-slate-300">tg-api</code>{' '}
+              <code className="font-mono text-on-surface">tg-api</code>{' '}
               {t.maintenance.janitorDescAfter}
             </p>
 
             {cleanupResult && (
-              <div className="mt-3 rounded-lg border border-[#34D399]/30 bg-[#34D399]/10 p-3 text-xs space-y-1">
-                <div className="font-semibold text-[#34D399]">
+              <div className="mt-3 rounded-xl border border-on-success-container/25 bg-success-container p-3 text-xs space-y-1">
+                <div className="font-semibold text-on-success-container">
                   {t.maintenance.cleanupComplete}
                 </div>
-                <div className="flex justify-between text-slate-300">
+                <div className="flex justify-between text-on-surface">
                   <span>{t.maintenance.removedFiles}</span>
                   <span className="font-mono tabular-nums">{cleanupResult.removed_files}</span>
                 </div>
-                <div className="flex justify-between text-slate-300">
+                <div className="flex justify-between text-on-surface">
                   <span>{t.maintenance.spaceFreed}</span>
                   <span className="font-mono tabular-nums">
                     {formatBytes(cleanupResult.freed_bytes, lang)}
                   </span>
                 </div>
-                <div className="flex justify-between text-slate-300">
+                <div className="flex justify-between text-on-surface">
                   <span>{t.maintenance.remainingCache}</span>
                   <span className="font-mono tabular-nums">
                     {formatBytes(cleanupResult.remaining_bytes, lang)}
@@ -231,7 +231,7 @@ export function MaintenanceTab({
             )}
           </div>
 
-          <div className="mt-4 pt-3 border-t border-[#22283A]">
+          <div className="mt-4 pt-3 border-t border-outline-variant/70">
             <Button
               variant="primary"
               className="w-full"
@@ -258,17 +258,17 @@ export function MaintenanceTab({
           <div>
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
-                <Database className="h-4 w-4 text-[#38BDF8]" />
-                <h3 className="text-sm font-semibold text-white">
+                <Database className="h-4 w-4 text-primary" />
+                <h3 className="text-sm font-semibold text-on-surface">
                   {t.maintenance.backupTitle}
                 </h3>
               </div>
-              <Badge tone="sky">VACUUM INTO</Badge>
+              <Badge tone="primary">VACUUM INTO</Badge>
             </div>
-            <p className="mt-2 text-xs text-slate-400">{t.maintenance.backupDesc}</p>
+            <p className="mt-2 text-xs text-on-surface-variant">{t.maintenance.backupDesc}</p>
           </div>
 
-          <div className="mt-4 space-y-2 border-t border-[#22283A] pt-3">
+          <div className="mt-4 space-y-2 border-t border-outline-variant/70 pt-3">
             <Button className="w-full" disabled={downloading} onClick={handleBackup}>
               {downloading ? (
                 <>
@@ -277,7 +277,7 @@ export function MaintenanceTab({
                 </>
               ) : (
                 <>
-                  <Download className="h-4 w-4 text-[#38BDF8]" />
+                  <Download className="h-4 w-4 text-primary" />
                   {t.maintenance.downloadBackup}
                 </>
               )}
@@ -290,24 +290,24 @@ export function MaintenanceTab({
           <div>
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
-                <BarChart3 className="h-4 w-4 text-[#34D399]" />
-                <h3 className="text-sm font-semibold text-white">
+                <BarChart3 className="h-4 w-4 text-on-success-container" />
+                <h3 className="text-sm font-semibold text-on-surface">
                   {t.maintenance.metricsTitle}
                 </h3>
               </div>
               <Badge tone="success">/metrics</Badge>
             </div>
-            <p className="mt-2 text-xs text-slate-400">{t.maintenance.metricsDesc}</p>
+            <p className="mt-2 text-xs text-on-surface-variant">{t.maintenance.metricsDesc}</p>
           </div>
 
-          <div className="mt-4 border-t border-[#22283A] pt-3">
+          <div className="mt-4 border-t border-outline-variant/70 pt-3">
             <a
               href="/metrics"
               target="_blank"
               rel="noreferrer"
-              className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-[#22283A] bg-[#181D2B] px-3.5 py-2 text-sm text-slate-200 transition-colors hover:border-[#34405E] hover:bg-[#1E2436]"
+              className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-outline-variant/70 bg-surface-container px-3.5 py-2 text-sm text-on-surface transition-colors hover:border-primary hover:bg-[#1E2436]"
             >
-              <ExternalLink className="h-4 w-4 text-[#34D399]" />
+              <ExternalLink className="h-4 w-4 text-on-success-container" />
               {t.maintenance.openMetrics}
             </a>
           </div>
@@ -318,22 +318,22 @@ export function MaintenanceTab({
       <Card className="p-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <Send className="h-4 w-4 text-[#F59E0B]" />
-            <h3 className="text-sm font-semibold text-white">{t.maintenance.tgBackup.title}</h3>
+            <Send className="h-4 w-4 text-on-warning-container" />
+            <h3 className="text-sm font-semibold text-on-surface">{t.maintenance.tgBackup.title}</h3>
           </div>
           <Badge tone={tgEnabled ? 'success' : 'neutral'}>
             {tgEnabled ? t.maintenance.tgBackup.badgeEnabled : t.maintenance.tgBackup.badgeDisabled}
           </Badge>
         </div>
-        <p className="mt-1.5 text-xs text-slate-400">{t.maintenance.tgBackup.subtitle}</p>
+        <p className="mt-1.5 text-xs text-on-surface-variant">{t.maintenance.tgBackup.subtitle}</p>
 
         <form onSubmit={handleSaveTelegramBackup} className="mt-4 space-y-4">
-          <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-200 cursor-pointer">
+          <label className="inline-flex items-center gap-2 text-xs font-medium text-on-surface cursor-pointer">
             <input
               type="checkbox"
               checked={tgEnabled}
               onChange={(e) => setTgEnabled(e.target.checked)}
-              className="accent-[#34D399]"
+              className="accent-primary"
             />
             {t.maintenance.tgBackup.enabledLabel}
           </label>
@@ -388,14 +388,14 @@ export function MaintenanceTab({
             </Field>
           </div>
 
-          <div className="rounded-lg border border-[#22283A] bg-[#0B0D14]/70 px-3.5 py-2.5 text-xs text-slate-400">
+          <div className="rounded-lg border border-outline-variant/70 bg-surface-container px-3.5 py-2.5 text-xs text-on-surface-variant">
             {t.maintenance.tgBackup.hint}
           </div>
 
           {tgConfig && (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#22283A] bg-[#0B0D14] px-3.5 py-2.5 text-xs">
-              <div className="flex flex-wrap items-center gap-2 text-slate-300">
-                <span className="text-slate-500">{t.maintenance.tgBackup.lastRunLabel}</span>
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-outline-variant/70 bg-surface-container px-3.5 py-2.5 text-xs">
+              <div className="flex flex-wrap items-center gap-2 text-on-surface">
+                <span className="text-on-surface-variant">{t.maintenance.tgBackup.lastRunLabel}</span>
                 <span className="font-mono">
                   {tgConfig.last_run_at
                     ? formatTimestamp(tgConfig.last_run_at, lang)
@@ -410,14 +410,14 @@ export function MaintenanceTab({
                 )}
               </div>
               {tgConfig.last_error && (
-                <div className="w-full font-mono text-[11px] text-[#FB7185] break-all">
+                <div className="w-full font-mono text-[11px] text-on-error-container break-all">
                   {tgConfig.last_error}
                 </div>
               )}
             </div>
           )}
 
-          <div className="flex flex-wrap items-center gap-2 border-t border-[#22283A] pt-3">
+          <div className="flex flex-wrap items-center gap-2 border-t border-outline-variant/70 pt-3">
             <Button type="submit" variant="primary" disabled={savingTg}>
               {savingTg ? (
                 <>
@@ -441,7 +441,7 @@ export function MaintenanceTab({
                 </>
               ) : (
                 <>
-                  <Send className="h-4 w-4 text-[#F59E0B]" />
+                  <Send className="h-4 w-4 text-on-warning-container" />
                   {t.maintenance.tgBackup.runNowButton}
                 </>
               )}
@@ -453,8 +453,8 @@ export function MaintenanceTab({
       {/* Telegram Docs Reference */}
       <Card className="p-5">
         <div className="mb-3 flex items-center gap-2">
-          <BookOpen className="h-4 w-4 text-[#F59E0B]" />
-          <h3 className="text-sm font-semibold text-white">{t.maintenance.docsTitle}</h3>
+          <BookOpen className="h-4 w-4 text-on-warning-container" />
+          <h3 className="text-sm font-semibold text-on-surface">{t.maintenance.docsTitle}</h3>
         </div>
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           {t.dashboard.docLinks.map((doc) => (
@@ -463,13 +463,13 @@ export function MaintenanceTab({
               href={doc.url}
               target="_blank"
               rel="noreferrer"
-              className="flex items-center justify-between gap-3 rounded-lg border border-[#22283A] bg-[#0B0D14] px-3.5 py-2.5 text-xs transition-colors hover:border-[#38BDF8]/50"
+              className="flex items-center justify-between gap-3 rounded-xl border border-outline-variant/70 bg-surface-container px-3.5 py-2.5 text-xs transition-colors hover:border-primary hover:bg-surface-high"
             >
               <div className="min-w-0">
-                <div className="font-medium text-slate-200">{doc.title}</div>
-                <div className="truncate font-mono text-[11px] text-slate-500">{doc.url}</div>
+                <div className="font-medium text-on-surface">{doc.title}</div>
+                <div className="truncate font-mono text-[11px] text-on-surface-variant">{doc.url}</div>
               </div>
-              <ExternalLink className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+              <ExternalLink className="h-3.5 w-3.5 shrink-0 text-on-surface-variant" />
             </a>
           ))}
         </div>

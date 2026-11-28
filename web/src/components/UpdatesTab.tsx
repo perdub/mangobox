@@ -113,8 +113,8 @@ export function UpdatesTab({
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-lg font-semibold text-white">{t.updates.title}</h2>
-          <p className="text-xs text-slate-400">{t.updates.subtitle}</p>
+          <h2 className="text-lg font-semibold text-on-surface">{t.updates.title}</h2>
+          <p className="text-xs text-on-surface-variant">{t.updates.subtitle}</p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -159,13 +159,13 @@ export function UpdatesTab({
 
       {selectedBotId === '' ? (
         <EmptyState
-          icon={<Inbox className="h-6 w-6 text-[#38BDF8]" />}
+          icon={<Inbox className="h-6 w-6 text-primary" />}
           title={t.updates.noBotTitle}
           description={t.updates.noBotDesc}
         />
       ) : updates.length === 0 ? (
         <EmptyState
-          icon={<Inbox className="h-6 w-6 text-[#38BDF8]" />}
+          icon={<Inbox className="h-6 w-6 text-primary" />}
           title={t.updates.emptyTitle}
           description={t.updates.emptyDesc}
         />
@@ -180,7 +180,7 @@ export function UpdatesTab({
                     <button
                       type="button"
                       onClick={() => toggleExpand(u.update_id)}
-                      className="rounded p-1 text-slate-400 hover:bg-[#181D2B] hover:text-white"
+                      className="rounded p-1 text-on-surface-variant hover:bg-surface-container hover:text-on-surface"
                       aria-label={t.updates.toggleJsonAria}
                     >
                       {expanded ? (
@@ -190,11 +190,11 @@ export function UpdatesTab({
                       )}
                     </button>
 
-                    <span className="font-mono text-xs font-semibold text-white tabular-nums">
+                    <span className="font-mono text-xs font-semibold text-on-surface tabular-nums">
                       #{u.update_id}
                     </span>
 
-                    <Badge tone="sky">{u.update_type || t.updates.unknownType}</Badge>
+                    <Badge tone="primary">{u.update_type || t.updates.unknownType}</Badge>
 
                     {u.chat_id !== null && (
                       <Badge tone="neutral">{t.updates.chatTag(u.chat_id)}</Badge>
@@ -202,15 +202,15 @@ export function UpdatesTab({
                     {u.user_id !== null && (
                       <Badge tone="neutral">{t.updates.userTag(u.user_id)}</Badge>
                     )}
-                    {u.command && <Badge tone="mango">{t.updates.cmdTag(u.command)}</Badge>}
+                    {u.command && <Badge tone="warning">{t.updates.cmdTag(u.command)}</Badge>}
                     {u.callback_data && (
-                      <Badge tone="pink">{t.updates.cbTag(u.callback_data)}</Badge>
+                      <Badge tone="primary">{t.updates.cbTag(u.callback_data)}</Badge>
                     )}
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
                     <div className="flex flex-wrap items-center gap-1">
-                      <span className="text-[11px] text-slate-500">{t.updates.delivered}</span>
+                      <span className="text-[11px] text-on-surface-variant">{t.updates.delivered}</span>
                       {u.delivered_to_token_ids.length === 0 ? (
                         <Badge tone="neutral">{t.common.none}</Badge>
                       ) : (
@@ -222,7 +222,7 @@ export function UpdatesTab({
                       )}
                     </div>
 
-                    <span className="font-mono text-[11px] text-slate-500">
+                    <span className="font-mono text-[11px] text-on-surface-variant">
                       {formatTimestamp(u.received_at, lang)}
                     </span>
 
@@ -231,15 +231,15 @@ export function UpdatesTab({
                       onClick={() => openReplay(u)}
                       disabled={botTokens.length === 0}
                     >
-                      <Play className="h-3 w-3 text-[#F59E0B]" />
+                      <Play className="h-3 w-3 text-on-warning-container" />
                       {t.updates.replay}
                     </Button>
                   </div>
                 </div>
 
                 {expanded && (
-                  <div className="border-t border-[#22283A] bg-[#0B0D14] px-4 py-3">
-                    <pre className="max-h-72 overflow-auto font-mono text-xs leading-relaxed text-slate-300">
+                  <div className="border-t border-outline-variant/70 bg-surface-container px-4 py-3">
+                    <pre className="max-h-72 overflow-auto font-mono text-xs leading-relaxed text-on-surface">
                       {JSON.stringify(u.raw_update, null, 2)}
                     </pre>
                   </div>

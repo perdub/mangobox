@@ -81,7 +81,7 @@ const bot = new Bot("${token}", {
       subtitle={t.tokenReveal.subtitle}
     >
       <div className="space-y-4">
-        <div className="flex items-start gap-2.5 rounded-lg border border-[#F59E0B]/40 bg-[#F59E0B]/10 p-3 text-xs text-[#F59E0B]">
+        <div className="flex items-start gap-2.5 rounded-xl border border-on-warning-container/25 bg-warning-container p-3 text-xs text-on-warning-container">
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
           <div>
             <strong>{t.tokenReveal.warningLead}</strong> {t.tokenReveal.warningBody}
@@ -89,15 +89,15 @@ const bot = new Bot("${token}", {
         </div>
 
         <div className="space-y-1.5">
-          <div className="flex items-center justify-between text-xs text-slate-400">
-            <span className="inline-flex items-center gap-1.5 font-medium text-slate-300">
-              <KeyRound className="h-3.5 w-3.5 text-[#F472B6]" />
+          <div className="flex items-center justify-between text-xs text-on-surface-variant">
+            <span className="inline-flex items-center gap-1.5 font-medium text-on-surface">
+              <KeyRound className="h-3.5 w-3.5 text-primary" />
               {t.tokenReveal.virtualToken}
             </span>
-            <Badge tone="pink">{created.token.update_mode}</Badge>
+            <Badge tone="primary">{created.token.update_mode}</Badge>
           </div>
-          <div className="flex items-center justify-between gap-2 rounded-lg border border-[#22283A] bg-[#0B0D14] px-3 py-2.5">
-            <code className="break-all font-mono text-xs text-[#34D399] select-all">
+          <div className="flex items-center justify-between gap-2 rounded-xl border border-outline-variant bg-surface-container px-3 py-2.5">
+            <code className="break-all font-mono text-xs font-semibold text-primary select-all">
               {token}
             </code>
             <CopyButton value={token} label={t.tokenReveal.copyToken} />
@@ -106,20 +106,20 @@ const bot = new Bot("${token}", {
 
         <div className="space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-300">
-              <Code2 className="h-3.5 w-3.5 text-[#38BDF8]" />
+            <span className="inline-flex items-center gap-1.5 text-xs font-medium text-on-surface">
+              <Code2 className="h-3.5 w-3.5 text-primary" />
               {t.tokenReveal.sdkQuickstart(baseUrl)}
             </span>
-            <div className="flex items-center gap-1 rounded-lg border border-[#22283A] bg-[#0B0D14] p-0.5">
+            <div className="flex items-center gap-1 rounded-full border border-outline-variant bg-surface-container p-0.5">
               {(Object.keys(snippets) as SdkTab[]).map((k) => (
                 <button
                   key={k}
                   type="button"
                   onClick={() => setSdk(k)}
-                  className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                  className={`rounded-full px-3 py-1 text-xs font-medium transition-colors ${
                     sdk === k
-                      ? 'bg-[#181D2B] text-[#38BDF8]'
-                      : 'text-slate-400 hover:text-slate-200'
+                      ? 'bg-primary-container text-on-primary-container font-semibold'
+                      : 'text-on-surface-variant hover:text-on-surface'
                   }`}
                 >
                   {snippets[k].label}
@@ -128,14 +128,14 @@ const bot = new Bot("${token}", {
             </div>
           </div>
 
-          <div className="relative rounded-lg border border-[#22283A] bg-[#0B0D14]">
-            <div className="flex items-center justify-between border-b border-[#22283A] px-3 py-1.5">
-              <span className="font-mono text-[10px] uppercase text-slate-500">
+          <div className="relative rounded-xl border border-outline-variant bg-code-bg">
+            <div className="flex items-center justify-between border-b border-outline-variant/60 px-3 py-1.5">
+              <span className="font-mono text-[10px] uppercase text-on-surface-variant">
                 {activeSnippet.lang}
               </span>
               <CopyButton value={activeSnippet.code} label={t.tokenReveal.copySnippet} />
             </div>
-            <pre className="overflow-x-auto p-3 font-mono text-xs leading-relaxed text-slate-200">
+            <pre className="overflow-x-auto p-3 font-mono text-xs leading-relaxed text-code-fg">
               {activeSnippet.code}
             </pre>
           </div>

@@ -971,6 +971,43 @@ mod tests {
         ) -> anyhow::Result<()> {
             Ok(())
         }
+        async fn upsert_observed_host(
+            &self,
+            _item: crate::models::ObservedHostUpsert,
+        ) -> anyhow::Result<()> {
+            Ok(())
+        }
+        async fn query_observed_hosts(
+            &self,
+            _q: crate::models::ObservedHostQuery,
+        ) -> anyhow::Result<Vec<crate::models::ObservedHostRow>> {
+            Ok(Vec::new())
+        }
+        async fn get_daily_report_summary(
+            &self,
+            _window_hours: u32,
+        ) -> anyhow::Result<crate::models::DailyReportSummaryDto> {
+            Ok(crate::models::DailyReportSummaryDto::default())
+        }
+        async fn get_telegram_security_config(
+            &self,
+        ) -> anyhow::Result<crate::models::TelegramSecurityConfigDto> {
+            Ok(crate::models::TelegramSecurityConfigDto::default())
+        }
+        async fn save_telegram_security_config(
+            &self,
+            _input: crate::models::UpdateTelegramSecurityRequest,
+        ) -> anyhow::Result<crate::models::TelegramSecurityConfigDto> {
+            Ok(crate::models::TelegramSecurityConfigDto::default())
+        }
+        async fn record_daily_report_result(
+            &self,
+            _run_at: &str,
+            _status: &str,
+            _error: &str,
+        ) -> anyhow::Result<()> {
+            Ok(())
+        }
     }
 
     fn make_bot(id: i64) -> BotRuntime {
@@ -1000,6 +1037,9 @@ mod tests {
             allow_methods: vec!["*".to_string()],
             deny_methods: vec![],
             allowed_chat_ids: vec![],
+            allowed_ips: vec![],
+            allowed_asns: vec![],
+            auto_block_on_blacklist: false,
             allow_file_download: true,
             rate_limit_rps: 0,
             rate_limit_burst: 5,

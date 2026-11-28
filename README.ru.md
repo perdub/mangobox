@@ -243,6 +243,15 @@ MangoBox разделяет **способ получения апдейтов �
 | `MANGOBOX_BACKUP_TG_CHAT_ID` | *(пусто)* | Целевой `chat_id` канала/чата для бэкапов (например `-1001234567890`). |
 | `MANGOBOX_BACKUP_TG_THREAD_ID` | *(пусто)* | Опциональный ID топика супергруппы (`message_thread_id`). |
 | `MANGOBOX_BACKUP_TG_INTERVAL_HOURS` | `24` | Интервал автобэкапа в часах (`>= 1`). |
+| `MANGOBOX_ASN_LOOKUP_ENABLED` | `true` | Кэшируемый асинхронный резолв ASN и reverse-DNS PTR для IP клиентов. |
+| `MANGOBOX_ASN_LOOKUP_URL` | `https://api.iptoasn.com/v1/as/ip/{ip}` | Шаблон JSON API для определения ASN (`{ip}`). |
+| `MANGOBOX_AUTO_BLOCK_ON_BLACKLIST` | `true` | Автоматически отключать новые виртуальные токены при вызове метода из чёрного списка / чужого `setWebhook` и слать алерт в Telegram. |
+| `MANGOBOX_ALERT_TG_ENABLED` | `true` | Мгновенные Telegram-уведомления при автоблокировке ключа или блокировке по IP / ASN. |
+| `MANGOBOX_REPORT_TG_ENABLED` | `false` | Ежедневная отправка 24-часового PDF-отчёта (активность по ботам, ключам, IP/хостам и целям) в Telegram. |
+| `MANGOBOX_REPORT_TG_BOT_ID` | *(пусто)* | Опциональный бот для алертов/отчётов (по умолчанию используется бот бэкапа). |
+| `MANGOBOX_REPORT_TG_CHAT_ID` | *(пусто)* | Опциональный чат/канал для алертов/отчётов (по умолчанию чат бэкапа). |
+| `MANGOBOX_REPORT_TG_THREAD_ID` | *(пусто)* | Опциональный ID топика супергруппы для алертов и отчётов. |
+| `MANGOBOX_REPORT_TG_HOUR_UTC` | `0` | Час UTC (`0`–`23`) для ежедневной отправки PDF-отчёта. |
 
 ---
 

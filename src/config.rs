@@ -92,6 +92,17 @@ pub struct AppConfig {
     pub backup_tg_chat_id: Option<i64>,
     pub backup_tg_thread_id: Option<i64>,
     pub backup_tg_interval_hours: u32,
+
+    // 3.5 Security Guard, ASN Lookup & Daily PDF Reports
+    pub asn_lookup_enabled: bool,
+    pub asn_lookup_url: String,
+    pub auto_block_on_blacklist: bool,
+    pub security_alerts_tg_enabled: bool,
+    pub report_tg_enabled: bool,
+    pub report_tg_bot_id: Option<i64>,
+    pub report_tg_chat_id: Option<i64>,
+    pub report_tg_thread_id: Option<i64>,
+    pub report_tg_hour_utc: u8,
 }
 
 impl AppConfig {
@@ -274,6 +285,18 @@ impl AppConfig {
             backup_tg_chat_id: parse_opt_num(vars, "MANGOBOX_BACKUP_TG_CHAT_ID")?,
             backup_tg_thread_id: parse_opt_num(vars, "MANGOBOX_BACKUP_TG_THREAD_ID")?,
             backup_tg_interval_hours: parse_num(vars, "MANGOBOX_BACKUP_TG_INTERVAL_HOURS", 24)?,
+
+            asn_lookup_enabled: parse_bool(vars, "MANGOBOX_ASN_LOOKUP_ENABLED", true)?,
+            asn_lookup_url: read_var_or_file(vars, "MANGOBOX_ASN_LOOKUP_URL")?
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "https://api.iptoasn.com/v1/as/ip/{ip}".to_string()),
+            auto_block_on_blacklist: parse_bool(vars, "MANGOBOX_AUTO_BLOCK_ON_BLACKLIST", true)?,
+            security_alerts_tg_enabled: parse_bool(vars, "MANGOBOX_ALERT_TG_ENABLED", true)?,
+            report_tg_enabled: parse_bool(vars, "MANGOBOX_REPORT_TG_ENABLED", false)?,
+            report_tg_bot_id: parse_opt_num(vars, "MANGOBOX_REPORT_TG_BOT_ID")?,
+            report_tg_chat_id: parse_opt_num(vars, "MANGOBOX_REPORT_TG_CHAT_ID")?,
+            report_tg_thread_id: parse_opt_num(vars, "MANGOBOX_REPORT_TG_THREAD_ID")?,
+            report_tg_hour_utc: parse_num::<u8>(vars, "MANGOBOX_REPORT_TG_HOUR_UTC", 0)?.min(23),
         })
     }
 
@@ -333,6 +356,15 @@ impl AppConfig {
             backup_tg_chat_id: None,
             backup_tg_thread_id: None,
             backup_tg_interval_hours: 24,
+            asn_lookup_enabled: false,
+            asn_lookup_url: "https://api.iptoasn.com/v1/as/ip/{ip}".to_string(),
+            auto_block_on_blacklist: true,
+            security_alerts_tg_enabled: true,
+            report_tg_enabled: false,
+            report_tg_bot_id: None,
+            report_tg_chat_id: None,
+            report_tg_thread_id: None,
+            report_tg_hour_utc: 0,
         }
     }
 }

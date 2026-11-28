@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::net::IpAddr;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
@@ -10,6 +11,7 @@ use governor::{Quota, RateLimiter};
 use tokio::sync::RwLock;
 
 use crate::models::VirtualTokenRecord;
+use crate::net_info::matches_allowed_ips;
 
 const MAX_STRUCTURED_BODY_BYTES: usize = 1_048_576;
 
@@ -97,6 +99,80 @@ impl PolicyEngine {
     }
 }
 
+/// Classification of why a Bot API method was rejected by RBAC/blacklist policy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MethodDenyKind {
+    HardDeny,
+    TokenBlacklist,
+    SensitiveControlNotAllowed,
+    NotInAllowlist,
+}
+
+#[derive(Debug, Clone)]
+pub struct MethodPolicyRejection {
+    pub reason: String,
+    pub kind: MethodDenyKind,
+}
+
+impl MethodPolicyRejection {
+    /// Returns true if the caller hit a blacklist / critical hijack method trigger
+    /// (hard deny, explicit token deny_methods, or calling setWebhook/deleteWebhook when unauthorized).
+    pub fn is_blacklist_trigger(&self) -> bool {
+        matches!(
+            self.kind,
+            MethodDenyKind::HardDeny
+                | MethodDenyKind::TokenBlacklist
+                | MethodDenyKind::SensitiveControlNotAllowed
+        )
+    }
+}
+
+/// Evaluate method policy and distinguish blacklist violations from normal allowlist mismatches.
+pub fn evaluate_method_policy(
+    hard_deny_methods: &[String],
+    token: &VirtualTokenRecord,
+    method: &str,
+) -> Result<(), MethodPolicyRejection> {
+    let method_lower = method.trim().to_ascii_lowercase();
+    if method_lower.is_empty() {
+        return Err(MethodPolicyRejection {
+            reason: "Empty Bot API method".to_string(),
+            kind: MethodDenyKind::NotInAllowlist,
+        });
+    }
+
+    if matches_any_glob(hard_deny_methods, &method_lower) {
+        return Err(MethodPolicyRejection {
+            reason: format!("Method '{method}' is hard-denied by gateway policy"),
+            kind: MethodDenyKind::HardDeny,
+        });
+    }
+
+    if matches_any_glob(&token.deny_methods, &method_lower) {
+        return Err(MethodPolicyRejection {
+            reason: format!("Method '{method}' is in token deny_methods blacklist"),
+            kind: MethodDenyKind::TokenBlacklist,
+        });
+    }
+
+    if token.allow_methods.is_empty() || !matches_any_glob(&token.allow_methods, &method_lower) {
+        let kind = if matches!(
+            method_lower.as_str(),
+            "setwebhook" | "deletewebhook" | "logout" | "close"
+        ) {
+            MethodDenyKind::SensitiveControlNotAllowed
+        } else {
+            MethodDenyKind::NotInAllowlist
+        };
+        return Err(MethodPolicyRejection {
+            reason: format!("Method '{method}' is not in token allow_methods"),
+            kind,
+        });
+    }
+
+    Ok(())
+}
+
 /// Check whether `method` is permitted by `hard_deny_methods`, `token.deny_methods`,
 /// and `token.allow_methods` using case-insensitive glob matching.
 pub fn check_method_allowed(
@@ -104,26 +180,37 @@ pub fn check_method_allowed(
     token: &VirtualTokenRecord,
     method: &str,
 ) -> Result<(), String> {
-    let method_lower = method.trim().to_ascii_lowercase();
-    if method_lower.is_empty() {
-        return Err("Empty Bot API method".to_string());
-    }
+    evaluate_method_policy(hard_deny_methods, token, method).map_err(|e| e.reason)
+}
 
-    if matches_any_glob(hard_deny_methods, &method_lower) {
-        return Err(format!(
-            "Method '{method}' is hard-denied by gateway policy"
-        ));
+/// Verify caller IP / CIDR against `token.allowed_ips` (empty = allow all).
+pub fn check_ip_allowed(
+    token: &VirtualTokenRecord,
+    client_ip: Option<IpAddr>,
+) -> Result<(), String> {
+    if matches_allowed_ips(&token.allowed_ips, client_ip) {
+        Ok(())
+    } else {
+        let shown = client_ip
+            .map(|ip| ip.to_string())
+            .unwrap_or_else(|| "unknown".to_string());
+        Err(format!("Client IP '{shown}' is not in token allowed_ips"))
     }
+}
 
-    if matches_any_glob(&token.deny_methods, &method_lower) {
-        return Err(format!("Method '{method}' is denied for this token"));
+/// Verify caller ASN against `token.allowed_asns` (empty = allow all).
+pub fn check_asn_allowed(
+    token: &VirtualTokenRecord,
+    client_asn: Option<u32>,
+) -> Result<(), String> {
+    if token.allowed_asns.is_empty() {
+        return Ok(());
     }
-
-    if token.allow_methods.is_empty() || !matches_any_glob(&token.allow_methods, &method_lower) {
-        return Err(format!("Method '{method}' is not in token allow_methods"));
+    match client_asn {
+        Some(asn) if token.allowed_asns.contains(&asn) => Ok(()),
+        Some(asn) => Err(format!("Client AS{asn} is not in token allowed_asns")),
+        None => Err("Client ASN could not be resolved for allowed_asns policy".to_string()),
     }
-
-    Ok(())
 }
 
 fn matches_any_glob(patterns: &[String], method_lower: &str) -> bool {
@@ -282,6 +369,9 @@ mod tests {
             allow_methods: vec!["send*".to_string(), "getMe".to_string()],
             deny_methods: vec!["sendDice".to_string()],
             allowed_chat_ids: Vec::new(),
+            allowed_ips: Vec::new(),
+            allowed_asns: Vec::new(),
+            auto_block_on_blacklist: false,
             allow_file_download: true,
             rate_limit_rps: 0,
             rate_limit_burst: 1,

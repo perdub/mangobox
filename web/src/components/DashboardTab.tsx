@@ -1,242 +1,290 @@
+import { useEffect, useState } from 'react';
 import {
   Activity,
-  Bot,
+  CheckCircle2,
   Cpu,
   ExternalLink,
   HardDrive,
-  KeyRound,
-  RefreshCw,
+  Radio,
   Server,
-  ShieldAlert,
-  Zap,
+  XCircle,
 } from 'lucide-react';
+import type { StreamMode } from '../App';
 import { useI18n } from '../i18n';
-import type { AdminStatusDto } from '../types';
+import type { AdminStatusDto, BotPublicDto, TokenPublicDto } from '../types';
 import { formatBytes, formatTimestamp, formatUptime, resolveGatewayBaseUrl } from '../utils/format';
-import { Badge, Button, Card, CopyButton } from './ui';
+import { Badge, Card, CopyButton } from './ui';
 
 export function DashboardTab({
   status,
-  loading,
-  onRefresh,
+  streamMode,
+  reqPerSec,
+  bots,
+  tokens,
 }: {
   status: AdminStatusDto | null;
-  loading: boolean;
-  onRefresh: () => void;
+  streamMode: StreamMode;
+  reqPerSec: number;
+  bots: BotPublicDto[];
+  tokens: TokenPublicDto[];
 }) {
   const { lang, t } = useI18n();
   const baseUrl = resolveGatewayBaseUrl(status?.public_base_url);
   const sup = status?.supervisor;
-  const numberLocale = lang === 'ru' ? 'ru-RU' : 'en-US';
 
-  const totalReq = status?.requests_total ?? 0;
-  const allowedPct = totalReq > 0 ? ((status?.requests_allowed ?? 0) / totalReq) * 100 : 0;
-  const deniedPct = totalReq > 0 ? ((status?.requests_denied ?? 0) / totalReq) * 100 : 0;
-  const limitedPct = totalReq > 0 ? ((status?.requests_rate_limited ?? 0) / totalReq) * 100 : 0;
+  // Smooth local second counter aligned to latest status payload so uptime ticks steadily
+  const [liveUptime, setLiveUptime] = useState<number>(status?.uptime_secs ?? 0);
+  useEffect(() => {
+    if (status) {
+      setLiveUptime(status.uptime_secs);
+    }
+  }, [status?.uptime_secs]);
 
-  const botsCount = status?.bots_count ?? 0;
-  const tokensCount = status?.tokens_count ?? 0;
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      setLiveUptime((prev) => (status ? prev + 1 : 0));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [Boolean(status)]);
+
+  const totalReqs = status?.requests_total ?? 0;
+  const allowedReqs = status?.requests_allowed ?? 0;
+  const deniedReqs = status?.requests_denied ?? 0;
+  const limitedReqs = status?.requests_rate_limited ?? 0;
+
+  const allowedPct = totalReqs > 0 ? (allowedReqs / totalReqs) * 100 : 100;
+  const deniedPct = totalReqs > 0 ? (deniedReqs / totalReqs) * 100 : 0;
+  const limitedPct = totalReqs > 0 ? (limitedReqs / totalReqs) * 100 : 0;
+
+  const streamLabel =
+    streamMode === 'sse'
+      ? t.dashboard.liveSse
+      : streamMode === 'polling'
+        ? t.dashboard.livePolling
+        : t.dashboard.liveReconnecting;
 
   return (
-    <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h2 className="text-lg font-semibold text-white">{t.dashboard.title}</h2>
-          <p className="text-xs text-slate-400">{t.dashboard.subtitle}</p>
+          <h1 className="text-2xl font-semibold tracking-tight text-on-surface">
+            {t.dashboard.title}
+          </h1>
+          <p className="mt-1 text-sm text-on-surface-variant">{t.dashboard.subtitle}</p>
         </div>
-        <Button onClick={onRefresh} disabled={loading} size="sm">
-          <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
-          {t.common.refresh}
-        </Button>
+        <Badge tone={streamMode === 'sse' ? 'success' : streamMode === 'polling' ? 'primary' : 'warning'}>
+          <Radio className="h-3.5 w-3.5" />
+          <span>{streamLabel}</span>
+        </Badge>
       </div>
 
-      {/* Top KPI Grid */}
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <Card className="p-4">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-slate-400">{t.dashboard.uptime}</span>
-            <Activity className="h-4 w-4 text-[#34D399]" />
+      {/* Primary Focal Panel: Live Telemetry & Throughput */}
+      <Card className="p-6">
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-5 border-b border-outline-variant/60">
+          <div className="flex items-center gap-2 text-sm font-semibold text-on-surface">
+            <Activity className="h-4 w-4 text-primary" />
+            <span>{t.dashboard.liveTelemetry}</span>
           </div>
-          <div className="mt-2 font-mono text-2xl font-semibold text-white tabular-nums">
-            {status ? formatUptime(status.uptime_secs, lang) : '—'}
-          </div>
-          <div className="mt-2 flex items-center gap-2 text-xs text-slate-400">
-            <span className="inline-flex items-center gap-1">
-              <Bot className="h-3.5 w-3.5 text-[#38BDF8]" />
-              <strong className="text-slate-200 tabular-nums">{botsCount}</strong>{' '}
-              {t.dashboard.botsCount(botsCount)}
-            </span>
-            <span className="text-slate-600">•</span>
-            <span className="inline-flex items-center gap-1">
-              <KeyRound className="h-3.5 w-3.5 text-[#F472B6]" />
-              <strong className="text-slate-200 tabular-nums">{tokensCount}</strong>{' '}
-              {t.dashboard.tokensCount(tokensCount)}
-            </span>
-          </div>
-        </Card>
+          <span className="font-mono text-xs font-medium text-primary tabular-nums">
+            {t.dashboard.reqPerSec(reqPerSec.toFixed(1))}
+          </span>
+        </div>
 
-        <Card className="p-4">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-slate-400">{t.dashboard.apiRequests}</span>
-            <Zap className="h-4 w-4 text-[#F59E0B]" />
-          </div>
-          <div className="mt-2 font-mono text-2xl font-semibold text-white tabular-nums">
-            {(status?.requests_total ?? 0).toLocaleString(numberLocale)}
-          </div>
-          <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px] tabular-nums">
-            <span className="text-[#34D399]">
-              {t.dashboard.reqOk((status?.requests_allowed ?? 0).toLocaleString(numberLocale))}
-            </span>
-            <span className="text-[#FB7185]">
-              {t.dashboard.reqDenied((status?.requests_denied ?? 0).toLocaleString(numberLocale))}
-            </span>
-            <span className="text-[#F59E0B]">
-              {t.dashboard.reqLimited(
-                (status?.requests_rate_limited ?? 0).toLocaleString(numberLocale),
-              )}
-            </span>
-          </div>
-          <div className="mt-2.5 flex h-1.5 w-full overflow-hidden rounded-full bg-[#0B0D14]">
-            <div className="bg-[#34D399]" style={{ width: `${allowedPct}%` }} />
-            <div className="bg-[#FB7185]" style={{ width: `${deniedPct}%` }} />
-            <div className="bg-[#F59E0B]" style={{ width: `${limitedPct}%` }} />
-          </div>
-        </Card>
-
-        <Card className="p-4">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-slate-400">
-              {t.dashboard.updatesPipeline}
-            </span>
-            <Server className="h-4 w-4 text-[#38BDF8]" />
-          </div>
-          <div className="mt-2 font-mono text-2xl font-semibold text-white tabular-nums">
-            {(status?.updates_received ?? 0).toLocaleString(numberLocale)}
-          </div>
-          <div className="mt-2 flex items-center justify-between text-xs text-slate-400 tabular-nums">
-            <span>{t.dashboard.dispatchedToTokens}</span>
-            <span className="font-mono font-medium text-[#38BDF8]">
-              {(status?.updates_dispatched ?? 0).toLocaleString(numberLocale)}
-            </span>
-          </div>
-        </Card>
-
-        <Card className="p-4">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-slate-400">{t.dashboard.diskCache}</span>
-            <HardDrive className="h-4 w-4 text-[#F472B6]" />
-          </div>
-          <div className="mt-2 font-mono text-2xl font-semibold text-white tabular-nums">
-            {status ? formatBytes(status.tg_cache_bytes, lang) : '—'}
-          </div>
-          <div className="mt-2 text-[11px] text-slate-400">{t.dashboard.janitorManaged}</div>
-        </Card>
-      </div>
-
-      {/* Supervisor Health + Endpoint Info */}
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-        <Card className="p-5">
-          <div className="flex items-center justify-between border-b border-[#22283A] pb-3">
-            <div className="flex items-center gap-2">
-              <Cpu className="h-4 w-4 text-[#38BDF8]" />
-              <h3 className="text-sm font-semibold text-white">{t.dashboard.supervisorTitle}</h3>
+        <div className="grid gap-6 pt-5 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="space-y-1">
+            <div className="text-xs font-medium text-on-surface-variant">{t.dashboard.uptime}</div>
+            <div className="text-3xl font-semibold tracking-tight text-on-surface tabular-nums">
+              {status ? formatUptime(liveUptime, lang) : '-'}
             </div>
-            {sup ? (
-              !sup.enabled ? (
-                <Badge tone="neutral">{t.dashboard.supervisorDisabled}</Badge>
-              ) : sup.running ? (
-                <Badge tone="success">{t.dashboard.supervisorRunning}</Badge>
-              ) : (
-                <Badge tone="danger">{t.dashboard.supervisorStopped}</Badge>
-              )
+            <div className="text-xs text-on-surface-variant">
+              {bots.length} {t.dashboard.botsCount(bots.length)} / {tokens.length}{' '}
+              {t.dashboard.tokensCount(tokens.length)}
+            </div>
+          </div>
+
+          <div className="space-y-1">
+            <div className="text-xs font-medium text-on-surface-variant">
+              {t.dashboard.apiRequests}
+            </div>
+            <div className="text-3xl font-semibold tracking-tight text-on-surface tabular-nums">
+              {totalReqs.toLocaleString()}
+            </div>
+            <div className="flex flex-wrap gap-2 text-xs text-on-surface-variant">
+              <span className="text-on-success-container font-medium">
+                {t.dashboard.reqOk(allowedReqs.toLocaleString())}
+              </span>
+              <span>/</span>
+              <span className={deniedReqs > 0 ? 'text-on-error-container font-medium' : ''}>
+                {t.dashboard.reqDenied(deniedReqs.toLocaleString())}
+              </span>
+              <span>/</span>
+              <span>{t.dashboard.reqLimited(limitedReqs.toLocaleString())}</span>
+            </div>
+          </div>
+
+          <div className="space-y-1">
+            <div className="text-xs font-medium text-on-surface-variant">
+              {t.dashboard.updatesPipeline}
+            </div>
+            <div className="text-3xl font-semibold tracking-tight text-on-surface tabular-nums">
+              {(status?.updates_received ?? 0).toLocaleString()}
+            </div>
+            <div className="text-xs text-on-surface-variant">
+              {t.dashboard.dispatchedToTokens}:{' '}
+              <span className="font-medium text-on-surface tabular-nums">
+                {(status?.updates_dispatched ?? 0).toLocaleString()}
+              </span>
+            </div>
+          </div>
+
+          <div className="space-y-1">
+            <div className="flex items-center gap-1.5 text-xs font-medium text-on-surface-variant">
+              <HardDrive className="h-3.5 w-3.5" />
+              <span>{t.dashboard.diskCache}</span>
+            </div>
+            <div className="text-3xl font-semibold tracking-tight text-on-surface tabular-nums">
+              {status ? formatBytes(status.tg_cache_bytes, lang) : '-'}
+            </div>
+            <div className="text-xs text-on-surface-variant">{t.dashboard.janitorManaged}</div>
+          </div>
+        </div>
+
+        {/* Traffic Proportion Bar */}
+        <div className="mt-6 space-y-1.5">
+          <div className="flex items-center justify-between text-[11px] font-medium text-on-surface-variant">
+            <span>{t.dashboard.totalTraffic}</span>
+            <span className="tabular-nums">
+              {totalReqs > 0 ? `${allowedPct.toFixed(1)}% OK` : '0 req'}
+            </span>
+          </div>
+          <div className="flex h-2 w-full overflow-hidden rounded-full bg-surface-container">
+            <div
+              className="bg-primary transition-all duration-300"
+              style={{ width: `${Math.max(0, Math.min(100, allowedPct))}%` }}
+            />
+            <div
+              className="bg-error transition-all duration-300"
+              style={{ width: `${Math.max(0, Math.min(100, deniedPct))}%` }}
+            />
+            <div
+              className="bg-on-warning-container transition-all duration-300"
+              style={{ width: `${Math.max(0, Math.min(100, limitedPct))}%` }}
+            />
+          </div>
+        </div>
+      </Card>
+
+      {/* Secondary Asymmetric Section: Endpoint + Supervisor */}
+      <div className="grid gap-5 lg:grid-cols-12">
+        <Card className="p-5 lg:col-span-7">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-sm font-semibold text-on-surface">
+              <Server className="h-4 w-4 text-primary" />
+              <span>{t.dashboard.endpointTitle}</span>
+            </div>
+            <Badge tone="primary">{t.dashboard.botApiCompatible}</Badge>
+          </div>
+          <p className="mt-2 text-xs text-on-surface-variant">
+            {t.dashboard.endpointDescBefore}
+            <span className="font-mono text-on-surface">aiogram, python-telegram-bot, grammY, Telegraf</span>
+            {t.dashboard.endpointDescAfter}
+          </p>
+
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-outline-variant bg-surface-container px-3.5 py-2.5">
+            <code className="text-xs font-mono text-on-surface break-all">{baseUrl}</code>
+            <CopyButton value={baseUrl} />
+          </div>
+
+          <div className="mt-4 grid gap-3 sm:grid-cols-2 text-xs">
+            <div className="rounded-xl border border-outline-variant/60 bg-surface-container/60 p-3">
+              <div className="text-on-surface-variant font-medium">{t.dashboard.botApiPath}</div>
+              <code className="mt-1 block font-mono text-on-surface break-all">
+                {baseUrl}/bot{'<VTOKEN>'}/getMe
+              </code>
+            </div>
+            <div className="rounded-xl border border-outline-variant/60 bg-surface-container/60 p-3">
+              <div className="text-on-surface-variant font-medium">
+                {t.dashboard.fileDownloadPath}
+              </div>
+              <code className="mt-1 block font-mono text-on-surface break-all">
+                {baseUrl}/file/bot{'<VTOKEN>'}/{'<file_path>'}
+              </code>
+            </div>
+          </div>
+        </Card>
+
+        <Card className="p-5 lg:col-span-5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-sm font-semibold text-on-surface">
+              <Cpu className="h-4 w-4 text-primary" />
+              <span>{t.dashboard.supervisorTitle}</span>
+            </div>
+            {!sup?.enabled ? (
+              <Badge tone="neutral">{t.dashboard.supervisorDisabled}</Badge>
+            ) : sup.running ? (
+              <Badge tone="success">
+                <CheckCircle2 className="h-3.5 w-3.5" />
+                <span>{t.dashboard.supervisorRunning}</span>
+              </Badge>
             ) : (
-              <Badge tone="neutral">{t.common.loading}</Badge>
+              <Badge tone="danger">
+                <XCircle className="h-3.5 w-3.5" />
+                <span>{t.dashboard.supervisorStopped}</span>
+              </Badge>
             )}
           </div>
 
-          <div className="mt-4 grid grid-cols-2 gap-3 text-xs sm:grid-cols-3">
-            <div className="rounded-lg border border-[#22283A] bg-[#0B0D14] p-3">
-              <div className="text-slate-500">{t.dashboard.pid}</div>
-              <div className="mt-1 font-mono text-sm font-semibold text-slate-100 tabular-nums">
-                {sup?.pid ?? '—'}
+          <div className="mt-4 grid grid-cols-3 gap-2.5 text-xs">
+            <div className="rounded-xl border border-outline-variant/60 bg-surface-container p-3">
+              <div className="text-on-surface-variant">{t.dashboard.pid}</div>
+              <div className="mt-1 font-mono text-sm font-semibold text-on-surface">
+                {sup?.pid ?? '-'}
               </div>
             </div>
-            <div className="rounded-lg border border-[#22283A] bg-[#0B0D14] p-3">
-              <div className="text-slate-500">{t.dashboard.restarts}</div>
-              <div className="mt-1 font-mono text-sm font-semibold text-slate-100 tabular-nums">
+            <div className="rounded-xl border border-outline-variant/60 bg-surface-container p-3">
+              <div className="text-on-surface-variant">{t.dashboard.restarts}</div>
+              <div className="mt-1 font-mono text-sm font-semibold text-on-surface">
                 {sup?.restarts ?? 0}
               </div>
             </div>
-            <div className="col-span-2 rounded-lg border border-[#22283A] bg-[#0B0D14] p-3 sm:col-span-1">
-              <div className="text-slate-500">{t.dashboard.startedAt}</div>
-              <div className="mt-1 font-mono text-xs text-slate-200">
+            <div className="rounded-xl border border-outline-variant/60 bg-surface-container p-3">
+              <div className="text-on-surface-variant">{t.dashboard.startedAt}</div>
+              <div className="mt-1 font-mono text-xs font-medium text-on-surface truncate">
                 {formatTimestamp(sup?.started_at, lang)}
               </div>
             </div>
           </div>
 
           {sup?.last_error && (
-            <div className="mt-3 flex items-start gap-2 rounded-lg border border-[#FB7185]/35 bg-[#FB7185]/10 px-3 py-2 text-xs text-[#FB7185]">
-              <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" />
-              <div className="break-all font-mono">{sup.last_error}</div>
+            <div className="mt-3 rounded-xl border border-on-error-container/25 bg-error-container px-3 py-2 text-xs text-on-error-container">
+              {sup.last_error}
             </div>
           )}
         </Card>
-
-        <Card className="p-5">
-          <div className="flex items-center justify-between border-b border-[#22283A] pb-3">
-            <h3 className="text-sm font-semibold text-white">{t.dashboard.endpointTitle}</h3>
-            <Badge tone="sky">{t.dashboard.botApiCompatible}</Badge>
-          </div>
-          <p className="mt-3 text-xs text-slate-400">
-            {t.dashboard.endpointDescBefore}
-            <span className="text-slate-200">aiogram</span>,{' '}
-            <span className="text-slate-200">python-telegram-bot</span>,{' '}
-            <span className="text-slate-200">grammY</span>
-            {t.dashboard.endpointDescAfter}
-          </p>
-          <div className="mt-3 flex items-center justify-between gap-2 rounded-lg border border-[#22283A] bg-[#0B0D14] px-3 py-2">
-            <code className="truncate font-mono text-xs text-[#38BDF8]">{baseUrl}</code>
-            <CopyButton value={baseUrl} />
-          </div>
-          <div className="mt-3 grid grid-cols-2 gap-2 text-[11px] text-slate-400">
-            <div className="rounded-lg border border-[#22283A] bg-[#0B0D14]/60 px-2.5 py-2">
-              <div className="text-slate-500">{t.dashboard.botApiPath}</div>
-              <code className="font-mono text-slate-200">/bot&lt;VIRTUAL_TOKEN&gt;/&lt;method&gt;</code>
-            </div>
-            <div className="rounded-lg border border-[#22283A] bg-[#0B0D14]/60 px-2.5 py-2">
-              <div className="text-slate-500">{t.dashboard.fileDownloadPath}</div>
-              <code className="font-mono text-slate-200">/file/bot&lt;VIRTUAL_TOKEN&gt;/...</code>
-            </div>
-          </div>
-        </Card>
       </div>
 
-      {/* Official Telegram Docs Quick Links */}
+      {/* Reference Documentation Links */}
       <Card className="p-5">
-        <div className="mb-3 flex items-center justify-between">
-          <h3 className="text-sm font-semibold text-white">{t.dashboard.docsTitle}</h3>
-          <span className="text-[11px] text-slate-500">{t.dashboard.externalReferences}</span>
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+          <h2 className="text-sm font-semibold text-on-surface">{t.dashboard.docsTitle}</h2>
+          <span className="text-xs text-on-surface-variant">{t.dashboard.externalReferences}</span>
         </div>
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-          {t.dashboard.docLinks.map((link) => (
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          {t.dashboard.docLinks.map((item) => (
             <a
-              key={link.url}
-              href={link.url}
+              key={item.url}
+              href={item.url}
               target="_blank"
               rel="noreferrer"
-              className="group flex items-start justify-between gap-3 rounded-lg border border-[#22283A] bg-[#0B0D14] p-3.5 transition-colors hover:border-[#38BDF8]/50 hover:bg-[#181D2B]"
+              className="group rounded-xl border border-outline-variant/70 bg-surface-container/60 p-3.5 transition duration-150 hover:border-primary hover:bg-surface-high"
             >
-              <div>
-                <div className="text-xs font-semibold text-slate-200 group-hover:text-[#38BDF8]">
-                  {link.title}
-                </div>
-                <div className="mt-1 text-[11px] text-slate-400">{link.desc}</div>
-                <div className="mt-1.5 font-mono text-[10px] text-slate-500 truncate max-w-xs sm:max-w-sm">
-                  {link.url}
-                </div>
+              <div className="flex items-center justify-between gap-2 text-xs font-semibold text-on-surface group-hover:text-primary">
+                <span>{item.title}</span>
+                <ExternalLink className="h-3.5 w-3.5 shrink-0 text-on-surface-variant group-hover:text-primary" />
               </div>
-              <ExternalLink className="h-4 w-4 shrink-0 text-slate-500 group-hover:text-[#38BDF8]" />
+              <p className="mt-1.5 text-[11px] leading-relaxed text-on-surface-variant">
+                {item.desc}
+              </p>
             </a>
           ))}
         </div>

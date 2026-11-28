@@ -1,10 +1,11 @@
+use std::net::SocketAddr;
 use std::path::{Component, Path as StdPath, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Instant;
 
 use axum::body::{to_bytes, Body};
-use axum::extract::{DefaultBodyLimit, Path, Request, State};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Extension, Path, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get};
@@ -15,10 +16,12 @@ use tower::ServiceExt;
 use tower_http::services::ServeFile;
 
 use crate::models::{
-    tg_error_response, AppState, BotRuntime, GetUpdatesParams, IngressMode, NewAuditLog, StoreApi,
-    VirtualTokenRecord,
+    now_iso, tg_error_response, AppState, BotRuntime, GetUpdatesParams, IngressMode, NewAuditLog,
+    ObservedHostUpsert, StoreApi, UpdateTokenPatch, VirtualTokenRecord,
 };
+use crate::net_info::{extract_client_info, ResolvedClientNet};
 use crate::policy::{self, PolicyEngine};
+use crate::report::{spawn_security_alert, SecurityAlertEvent};
 
 const MAX_UPDATE_CONTROL_BODY_BYTES: usize = 1_048_576;
 
@@ -45,9 +48,14 @@ pub fn router(state: AppState) -> Router {
 async fn handle_bot_api(
     State(state): State<ProxyState>,
     Path((bot_seg, method)): Path<(String, String)>,
+    connect_info: Option<Extension<ConnectInfo<SocketAddr>>>,
     req: Request,
 ) -> Response {
     let started = Instant::now();
+    let peer_ip = connect_info.map(|Extension(ConnectInfo(addr))| addr.ip());
+    let client_info = extract_client_info(req.headers(), peer_ip, state.app.config.trust_proxy);
+    let quick_net = state.app.ip_enricher.resolve_quick(&client_info).await;
+
     state
         .app
         .metrics
@@ -62,15 +70,26 @@ async fn handle_bot_api(
             .fetch_add(1, Ordering::Relaxed);
         record_audit(
             &state.app,
-            NewAuditLog {
-                bot_id: None,
-                virtual_token_id: None,
-                method,
-                status_code: StatusCode::NOT_FOUND.as_u16(),
-                decision: "denied".to_string(),
-                duration_ms: elapsed_ms(started),
-                detail: "Missing 'bot' prefix in path segment".to_string(),
-            },
+            make_audit(
+                None,
+                None,
+                method.clone(),
+                StatusCode::NOT_FOUND,
+                "denied",
+                started,
+                "Missing 'bot' prefix in path segment".to_string(),
+                &quick_net,
+            ),
+        );
+        state.app.ip_enricher.spawn_record_host(
+            Arc::clone(&state.app.store),
+            client_info,
+            "api_client",
+            None,
+            None,
+            method,
+            String::new(),
+            true,
         );
         return tg_error_response(StatusCode::NOT_FOUND, "Not Found", None);
     };
@@ -83,15 +102,26 @@ async fn handle_bot_api(
             .fetch_add(1, Ordering::Relaxed);
         record_audit(
             &state.app,
-            NewAuditLog {
-                bot_id: None,
-                virtual_token_id: None,
-                method,
-                status_code: StatusCode::UNAUTHORIZED.as_u16(),
-                decision: "denied".to_string(),
-                duration_ms: elapsed_ms(started),
-                detail: "Empty virtual token".to_string(),
-            },
+            make_audit(
+                None,
+                None,
+                method.clone(),
+                StatusCode::UNAUTHORIZED,
+                "denied",
+                started,
+                "Empty virtual token".to_string(),
+                &quick_net,
+            ),
+        );
+        state.app.ip_enricher.spawn_record_host(
+            Arc::clone(&state.app.store),
+            client_info,
+            "api_client",
+            None,
+            None,
+            method,
+            String::new(),
+            true,
         );
         return tg_error_response(StatusCode::UNAUTHORIZED, "Unauthorized", None);
     }
@@ -104,15 +134,26 @@ async fn handle_bot_api(
             .fetch_add(1, Ordering::Relaxed);
         record_audit(
             &state.app,
-            NewAuditLog {
-                bot_id: None,
-                virtual_token_id: None,
-                method,
-                status_code: StatusCode::UNAUTHORIZED.as_u16(),
-                decision: "denied".to_string(),
-                duration_ms: elapsed_ms(started),
-                detail: "Unknown virtual token".to_string(),
-            },
+            make_audit(
+                None,
+                None,
+                method.clone(),
+                StatusCode::UNAUTHORIZED,
+                "denied",
+                started,
+                "Unknown virtual token".to_string(),
+                &quick_net,
+            ),
+        );
+        state.app.ip_enricher.spawn_record_host(
+            Arc::clone(&state.app.store),
+            client_info,
+            "api_client",
+            None,
+            None,
+            method,
+            String::new(),
+            true,
         );
         return tg_error_response(StatusCode::UNAUTHORIZED, "Unauthorized", None);
     };
@@ -125,15 +166,26 @@ async fn handle_bot_api(
             .fetch_add(1, Ordering::Relaxed);
         record_audit(
             &state.app,
-            NewAuditLog {
-                bot_id: Some(bot.id),
-                virtual_token_id: Some(token.id),
-                method,
-                status_code: StatusCode::FORBIDDEN.as_u16(),
-                decision: "denied".to_string(),
-                duration_ms: elapsed_ms(started),
-                detail: "Bot or virtual token is disabled".to_string(),
-            },
+            make_audit(
+                Some(bot.id),
+                Some(token.id),
+                method.clone(),
+                StatusCode::FORBIDDEN,
+                "denied",
+                started,
+                "Bot or virtual token is disabled".to_string(),
+                &quick_net,
+            ),
+        );
+        state.app.ip_enricher.spawn_record_host(
+            Arc::clone(&state.app.store),
+            client_info,
+            "api_client",
+            Some(bot.id),
+            Some(token.id),
+            method,
+            String::new(),
+            true,
         );
         return tg_error_response(
             StatusCode::FORBIDDEN,
@@ -142,52 +194,60 @@ async fn handle_bot_api(
         );
     }
 
-    if let Err(reason) =
-        policy::check_method_allowed(&state.app.config.hard_deny_methods, &token, &method)
+    let net = if token.allowed_asns.is_empty() {
+        quick_net
+    } else {
+        state.app.ip_enricher.resolve_for_policy(&client_info).await
+    };
+
+    if let Err(reason) = policy::check_ip_allowed(&token, client_info.ip_addr)
+        .and_then(|_| policy::check_asn_allowed(&token, net.asn))
     {
         state
             .app
             .metrics
             .requests_denied
             .fetch_add(1, Ordering::Relaxed);
-        record_audit(
-            &state.app,
-            NewAuditLog {
-                bot_id: Some(bot.id),
-                virtual_token_id: Some(token.id),
-                method,
-                status_code: StatusCode::FORBIDDEN.as_u16(),
-                decision: "denied".to_string(),
-                duration_ms: elapsed_ms(started),
-                detail: reason.clone(),
-            },
-        );
-        return tg_error_response(StatusCode::FORBIDDEN, format!("Forbidden: {reason}"), None);
-    }
-
-    if let Err(retry_after) = state.policy.check_rate_limit(&token).await {
         state
             .app
             .metrics
-            .requests_rate_limited
+            .security_blocks
             .fetch_add(1, Ordering::Relaxed);
         record_audit(
             &state.app,
-            NewAuditLog {
-                bot_id: Some(bot.id),
-                virtual_token_id: Some(token.id),
+            make_audit(
+                Some(bot.id),
+                Some(token.id),
+                method.clone(),
+                StatusCode::FORBIDDEN,
+                "denied",
+                started,
+                reason.clone(),
+                &net,
+            ),
+        );
+        state.app.ip_enricher.spawn_record_host(
+            Arc::clone(&state.app.store),
+            client_info.clone(),
+            "api_client",
+            Some(bot.id),
+            Some(token.id),
+            method.clone(),
+            String::new(),
+            true,
+        );
+        spawn_security_alert(
+            state.app.clone(),
+            SecurityAlertEvent::IpOrAsnBlocked {
+                bot,
+                token,
                 method,
-                status_code: StatusCode::TOO_MANY_REQUESTS.as_u16(),
-                decision: "rate_limited".to_string(),
-                duration_ms: elapsed_ms(started),
-                detail: format!("Rate limit exceeded; retry_after={retry_after}s"),
+                reason: reason.clone(),
+                net,
+                user_agent: client_info.user_agent,
             },
         );
-        return tg_error_response(
-            StatusCode::TOO_MANY_REQUESTS,
-            format!("Too Many Requests: retry after {retry_after}"),
-            Some(retry_after),
-        );
+        return tg_error_response(StatusCode::FORBIDDEN, format!("Forbidden: {reason}"), None);
     }
 
     let query = req.uri().query().map(ToOwned::to_owned);
@@ -200,6 +260,138 @@ async fn handle_bot_api(
     let http_method = req.method().clone();
     let has_body_headers =
         content_length.is_some() || req.headers().contains_key(header::TRANSFER_ENCODING);
+    let mut buffered_body: Option<Bytes> = None;
+    let mut body_opt = Some(req.into_body());
+
+    if let Err(rejection) =
+        policy::evaluate_method_policy(&state.app.config.hard_deny_methods, &token, &method)
+    {
+        state
+            .app
+            .metrics
+            .requests_denied
+            .fetch_add(1, Ordering::Relaxed);
+
+        let mut target_hint = query
+            .as_deref()
+            .and_then(extract_url_from_query)
+            .unwrap_or_default();
+        if target_hint.is_empty() && method.eq_ignore_ascii_case("setwebhook") {
+            if let Some(req_body) = body_opt.take() {
+                if let Ok(peek_bytes) = to_bytes(req_body, 16 * 1024).await {
+                    let params = parse_params_as_json(
+                        query.as_deref(),
+                        content_type.as_deref(),
+                        &peek_bytes,
+                    )
+                    .await;
+                    target_hint = params
+                        .get("url")
+                        .and_then(|v| v.as_str())
+                        .map(|s| redact_token(s.trim(), &bot.real_token))
+                        .unwrap_or_default();
+                }
+            }
+        }
+
+        let mut detail = rejection.reason.clone();
+        let mut auto_disabled = false;
+        if token.auto_block_on_blacklist && rejection.is_blacklist_trigger() {
+            let patch = UpdateTokenPatch {
+                enabled: Some(false),
+                ..Default::default()
+            };
+            if let Ok(Some(_)) = state.app.store.update_virtual_token(token.id, patch).await {
+                auto_disabled = true;
+                state
+                    .app
+                    .metrics
+                    .security_blocks
+                    .fetch_add(1, Ordering::Relaxed);
+                state
+                    .app
+                    .metrics
+                    .tokens_auto_blocked
+                    .fetch_add(1, Ordering::Relaxed);
+                detail = format!("{}; virtual token auto-disabled", rejection.reason);
+            }
+        }
+
+        record_audit(
+            &state.app,
+            make_audit(
+                Some(bot.id),
+                Some(token.id),
+                method.clone(),
+                StatusCode::FORBIDDEN,
+                "denied",
+                started,
+                detail.clone(),
+                &net,
+            ),
+        );
+        state.app.ip_enricher.spawn_record_host(
+            Arc::clone(&state.app.store),
+            client_info.clone(),
+            "api_client",
+            Some(bot.id),
+            Some(token.id),
+            method.clone(),
+            target_hint.clone(),
+            true,
+        );
+        if auto_disabled {
+            spawn_security_alert(
+                state.app.clone(),
+                SecurityAlertEvent::BlacklistTokenAutoBlocked {
+                    bot,
+                    token,
+                    method,
+                    target_detail: target_hint,
+                    reason: rejection.reason,
+                    net,
+                    user_agent: client_info.user_agent,
+                },
+            );
+        }
+        return tg_error_response(StatusCode::FORBIDDEN, format!("Forbidden: {detail}"), None);
+    }
+
+    if let Err(retry_after) = state.policy.check_rate_limit(&token).await {
+        state
+            .app
+            .metrics
+            .requests_rate_limited
+            .fetch_add(1, Ordering::Relaxed);
+        record_audit(
+            &state.app,
+            make_audit(
+                Some(bot.id),
+                Some(token.id),
+                method.clone(),
+                StatusCode::TOO_MANY_REQUESTS,
+                "rate_limited",
+                started,
+                format!("Rate limit exceeded; retry_after={retry_after}s"),
+                &net,
+            ),
+        );
+        state.app.ip_enricher.spawn_record_host(
+            Arc::clone(&state.app.store),
+            client_info,
+            "api_client",
+            Some(bot.id),
+            Some(token.id),
+            method,
+            String::new(),
+            false,
+        );
+        return tg_error_response(
+            StatusCode::TOO_MANY_REQUESTS,
+            format!("Too Many Requests: retry after {retry_after}"),
+            Some(retry_after),
+        );
+    }
 
     let max_multipart_bytes = state
         .app
@@ -207,9 +399,6 @@ async fn handle_bot_api(
         .chat_check_max_multipart_mb
         .max(1)
         .saturating_mul(1024 * 1024);
-
-    let mut buffered_body: Option<Bytes> = None;
-    let mut body_opt = Some(req.into_body());
 
     if !token.allowed_chat_ids.is_empty() {
         // Check query string first so large (>10MB) uploads with ?chat_id=... stream unbuffered.
@@ -222,15 +411,26 @@ async fn handle_bot_api(
                     .fetch_add(1, Ordering::Relaxed);
                 record_audit(
                     &state.app,
-                    NewAuditLog {
-                        bot_id: Some(bot.id),
-                        virtual_token_id: Some(token.id),
-                        method,
-                        status_code: StatusCode::FORBIDDEN.as_u16(),
-                        decision: "denied".to_string(),
-                        duration_ms: elapsed_ms(started),
-                        detail: reason.clone(),
-                    },
+                    make_audit(
+                        Some(bot.id),
+                        Some(token.id),
+                        method.clone(),
+                        StatusCode::FORBIDDEN,
+                        "denied",
+                        started,
+                        reason.clone(),
+                        &net,
+                    ),
+                );
+                state.app.ip_enricher.spawn_record_host(
+                    Arc::clone(&state.app.store),
+                    client_info,
+                    "api_client",
+                    Some(bot.id),
+                    Some(token.id),
+                    method,
+                    String::new(),
+                    true,
                 );
                 return tg_error_response(
                     StatusCode::FORBIDDEN,
@@ -250,15 +450,16 @@ async fn handle_bot_api(
                         .fetch_add(1, Ordering::Relaxed);
                     record_audit(
                         &state.app,
-                        NewAuditLog {
-                            bot_id: Some(bot.id),
-                            virtual_token_id: Some(token.id),
-                            method,
-                            status_code: StatusCode::PAYLOAD_TOO_LARGE.as_u16(),
-                            decision: "denied".to_string(),
-                            duration_ms: elapsed_ms(started),
-                            detail: "Request body exceeds chat_id inspection limit".to_string(),
-                        },
+                        make_audit(
+                            Some(bot.id),
+                            Some(token.id),
+                            method.clone(),
+                            StatusCode::PAYLOAD_TOO_LARGE,
+                            "denied",
+                            started,
+                            "Request body exceeds chat_id inspection limit".to_string(),
+                            &net,
+                        ),
                     );
                     return tg_error_response(
                         StatusCode::PAYLOAD_TOO_LARGE,
@@ -284,15 +485,26 @@ async fn handle_bot_api(
                     .fetch_add(1, Ordering::Relaxed);
                 record_audit(
                     &state.app,
-                    NewAuditLog {
-                        bot_id: Some(bot.id),
-                        virtual_token_id: Some(token.id),
-                        method,
-                        status_code: StatusCode::FORBIDDEN.as_u16(),
-                        decision: "denied".to_string(),
-                        duration_ms: elapsed_ms(started),
-                        detail: reason.clone(),
-                    },
+                    make_audit(
+                        Some(bot.id),
+                        Some(token.id),
+                        method.clone(),
+                        StatusCode::FORBIDDEN,
+                        "denied",
+                        started,
+                        reason.clone(),
+                        &net,
+                    ),
+                );
+                state.app.ip_enricher.spawn_record_host(
+                    Arc::clone(&state.app.store),
+                    client_info,
+                    "api_client",
+                    Some(bot.id),
+                    Some(token.id),
+                    method,
+                    String::new(),
+                    true,
                 );
                 return tg_error_response(
                     StatusCode::FORBIDDEN,
@@ -310,15 +522,26 @@ async fn handle_bot_api(
                 .fetch_add(1, Ordering::Relaxed);
             record_audit(
                 &state.app,
-                NewAuditLog {
-                    bot_id: Some(bot.id),
-                    virtual_token_id: Some(token.id),
-                    method,
-                    status_code: StatusCode::FORBIDDEN.as_u16(),
-                    decision: "denied".to_string(),
-                    duration_ms: elapsed_ms(started),
-                    detail: reason.clone(),
-                },
+                make_audit(
+                    Some(bot.id),
+                    Some(token.id),
+                    method.clone(),
+                    StatusCode::FORBIDDEN,
+                    "denied",
+                    started,
+                    reason.clone(),
+                    &net,
+                ),
+            );
+            state.app.ip_enricher.spawn_record_host(
+                Arc::clone(&state.app.store),
+                client_info,
+                "api_client",
+                Some(bot.id),
+                Some(token.id),
+                method,
+                String::new(),
+                true,
             );
             return tg_error_response(StatusCode::FORBIDDEN, format!("Forbidden: {reason}"), None);
         }
@@ -337,23 +560,102 @@ async fn handle_bot_api(
                 .metrics
                 .requests_denied
                 .fetch_add(1, Ordering::Relaxed);
+
+            let mut target_hint = query
+                .as_deref()
+                .and_then(extract_url_from_query)
+                .unwrap_or_default();
+            if target_hint.is_empty() && method_lower == "setwebhook" {
+                if let Some(bytes) = buffered_body.as_ref() {
+                    let params =
+                        parse_params_as_json(query.as_deref(), content_type.as_deref(), bytes)
+                            .await;
+                    target_hint = params
+                        .get("url")
+                        .and_then(|v| v.as_str())
+                        .map(|s| redact_token(s.trim(), &bot.real_token))
+                        .unwrap_or_default();
+                } else if let Some(req_body) = body_opt.take() {
+                    if let Ok(peek_bytes) = to_bytes(req_body, 16 * 1024).await {
+                        let params = parse_params_as_json(
+                            query.as_deref(),
+                            content_type.as_deref(),
+                            &peek_bytes,
+                        )
+                        .await;
+                        target_hint = params
+                            .get("url")
+                            .and_then(|v| v.as_str())
+                            .map(|s| redact_token(s.trim(), &bot.real_token))
+                            .unwrap_or_default();
+                    }
+                }
+            }
+
+            let mut detail = "Virtual token is not permitted to receive updates".to_string();
+            let mut auto_disabled = false;
+            if token.auto_block_on_blacklist
+                && matches!(method_lower.as_str(), "setwebhook" | "deletewebhook")
+            {
+                let patch = UpdateTokenPatch {
+                    enabled: Some(false),
+                    ..Default::default()
+                };
+                if let Ok(Some(_)) = state.app.store.update_virtual_token(token.id, patch).await {
+                    auto_disabled = true;
+                    state
+                        .app
+                        .metrics
+                        .security_blocks
+                        .fetch_add(1, Ordering::Relaxed);
+                    state
+                        .app
+                        .metrics
+                        .tokens_auto_blocked
+                        .fetch_add(1, Ordering::Relaxed);
+                    detail = "Unauthorized webhook control attempt; virtual token auto-disabled"
+                        .to_string();
+                }
+            }
+
             record_audit(
                 &state.app,
-                NewAuditLog {
-                    bot_id: Some(bot.id),
-                    virtual_token_id: Some(token.id),
-                    method,
-                    status_code: StatusCode::FORBIDDEN.as_u16(),
-                    decision: "denied".to_string(),
-                    duration_ms: elapsed_ms(started),
-                    detail: "Virtual token is not permitted to receive updates".to_string(),
-                },
+                make_audit(
+                    Some(bot.id),
+                    Some(token.id),
+                    method.clone(),
+                    StatusCode::FORBIDDEN,
+                    "denied",
+                    started,
+                    detail.clone(),
+                    &net,
+                ),
             );
-            return tg_error_response(
-                StatusCode::FORBIDDEN,
-                "Forbidden: updates are not allowed for this token",
-                None,
+            state.app.ip_enricher.spawn_record_host(
+                Arc::clone(&state.app.store),
+                client_info.clone(),
+                "api_client",
+                Some(bot.id),
+                Some(token.id),
+                method.clone(),
+                target_hint.clone(),
+                true,
             );
+            if auto_disabled {
+                spawn_security_alert(
+                    state.app.clone(),
+                    SecurityAlertEvent::BlacklistTokenAutoBlocked {
+                        bot,
+                        token,
+                        method,
+                        target_detail: target_hint,
+                        reason: detail.clone(),
+                        net,
+                        user_agent: client_info.user_agent,
+                    },
+                );
+            }
+            return tg_error_response(StatusCode::FORBIDDEN, format!("Forbidden: {detail}"), None);
         }
 
         let body_bytes = match buffered_body.take() {
@@ -380,6 +682,11 @@ async fn handle_bot_api(
 
         let params_json =
             parse_params_as_json(query.as_deref(), content_type.as_deref(), &body_bytes).await;
+        let webhook_host = params_json
+            .get("url")
+            .and_then(|v| v.as_str())
+            .and_then(|u| url::Url::parse(u).ok())
+            .and_then(|p| p.host_str().map(ToOwned::to_owned));
 
         let resp = match method_lower.as_str() {
             "setwebhook" => {
@@ -421,16 +728,50 @@ async fn handle_bot_api(
             .fetch_add(1, Ordering::Relaxed);
         record_audit(
             &state.app,
-            NewAuditLog {
-                bot_id: Some(bot.id),
-                virtual_token_id: Some(token.id),
-                method,
-                status_code: resp.status().as_u16(),
-                decision: "allowed".to_string(),
-                duration_ms: elapsed_ms(started),
-                detail: "Intercepted by update router".to_string(),
-            },
+            make_audit(
+                Some(bot.id),
+                Some(token.id),
+                method.clone(),
+                resp.status(),
+                "allowed",
+                started,
+                "Intercepted by update router".to_string(),
+                &net,
+            ),
         );
+        state.app.ip_enricher.spawn_record_host(
+            Arc::clone(&state.app.store),
+            client_info,
+            "api_client",
+            Some(bot.id),
+            Some(token.id),
+            method,
+            webhook_host.clone().unwrap_or_default(),
+            false,
+        );
+        if method_lower == "setwebhook" && resp.status().is_success() {
+            if let Some(host) = webhook_host {
+                let store_c = Arc::clone(&state.app.store);
+                tokio::spawn(async move {
+                    let _ = store_c
+                        .upsert_observed_host(ObservedHostUpsert {
+                            ip: host.clone(),
+                            hostname: host.clone(),
+                            asn: None,
+                            as_name: String::new(),
+                            country: String::new(),
+                            role: "webhook_target".to_string(),
+                            bot_id: Some(bot.id),
+                            virtual_token_id: Some(token.id),
+                            method: "setWebhook".to_string(),
+                            target: host,
+                            blocked: false,
+                            seen_at: now_iso(),
+                        })
+                        .await;
+                });
+            }
+        }
         spawn_touch_last_used(Arc::clone(&state.app.store), token.id);
         return resp;
     }
@@ -488,15 +829,26 @@ async fn handle_bot_api(
             let safe_err = redact_token(&err.to_string(), &bot.real_token);
             record_audit(
                 &state.app,
-                NewAuditLog {
-                    bot_id: Some(bot.id),
-                    virtual_token_id: Some(token.id),
-                    method,
-                    status_code: StatusCode::BAD_GATEWAY.as_u16(),
-                    decision: "upstream_error".to_string(),
-                    duration_ms: elapsed_ms(started),
-                    detail: safe_err.clone(),
-                },
+                make_audit(
+                    Some(bot.id),
+                    Some(token.id),
+                    method.clone(),
+                    StatusCode::BAD_GATEWAY,
+                    "upstream_error",
+                    started,
+                    safe_err.clone(),
+                    &net,
+                ),
+            );
+            state.app.ip_enricher.spawn_record_host(
+                Arc::clone(&state.app.store),
+                client_info,
+                "api_client",
+                Some(bot.id),
+                Some(token.id),
+                method,
+                String::new(),
+                false,
             );
             return tg_error_response(
                 StatusCode::BAD_GATEWAY,
@@ -521,15 +873,16 @@ async fn handle_bot_api(
                 let safe_err = redact_token(&err.to_string(), &bot.real_token);
                 record_audit(
                     &state.app,
-                    NewAuditLog {
-                        bot_id: Some(bot.id),
-                        virtual_token_id: Some(token.id),
-                        method,
-                        status_code: StatusCode::BAD_GATEWAY.as_u16(),
-                        decision: "upstream_error".to_string(),
-                        duration_ms: elapsed_ms(started),
-                        detail: safe_err.clone(),
-                    },
+                    make_audit(
+                        Some(bot.id),
+                        Some(token.id),
+                        method.clone(),
+                        StatusCode::BAD_GATEWAY,
+                        "upstream_error",
+                        started,
+                        safe_err.clone(),
+                        &net,
+                    ),
                 );
                 return tg_error_response(
                     StatusCode::BAD_GATEWAY,
@@ -547,15 +900,26 @@ async fn handle_bot_api(
             .fetch_add(1, Ordering::Relaxed);
         record_audit(
             &state.app,
-            NewAuditLog {
-                bot_id: Some(bot.id),
-                virtual_token_id: Some(token.id),
-                method,
-                status_code: status.as_u16(),
-                decision: "allowed".to_string(),
-                duration_ms: elapsed_ms(started),
-                detail: "Proxied getFile".to_string(),
-            },
+            make_audit(
+                Some(bot.id),
+                Some(token.id),
+                method.clone(),
+                status,
+                "allowed",
+                started,
+                "Proxied getFile".to_string(),
+                &net,
+            ),
+        );
+        state.app.ip_enricher.spawn_record_host(
+            Arc::clone(&state.app.store),
+            client_info,
+            "api_client",
+            Some(bot.id),
+            Some(token.id),
+            method,
+            String::new(),
+            false,
         );
         spawn_touch_last_used(Arc::clone(&state.app.store), token.id);
 
@@ -586,15 +950,26 @@ async fn handle_bot_api(
         .fetch_add(1, Ordering::Relaxed);
     record_audit(
         &state.app,
-        NewAuditLog {
-            bot_id: Some(bot.id),
-            virtual_token_id: Some(token.id),
-            method,
-            status_code: status.as_u16(),
-            decision: "allowed".to_string(),
-            duration_ms: elapsed_ms(started),
-            detail: "Proxied to upstream".to_string(),
-        },
+        make_audit(
+            Some(bot.id),
+            Some(token.id),
+            method.clone(),
+            status,
+            "allowed",
+            started,
+            "Proxied to upstream".to_string(),
+            &net,
+        ),
+    );
+    state.app.ip_enricher.spawn_record_host(
+        Arc::clone(&state.app.store),
+        client_info,
+        "api_client",
+        Some(bot.id),
+        Some(token.id),
+        method,
+        String::new(),
+        false,
     );
     spawn_touch_last_used(Arc::clone(&state.app.store), token.id);
 
@@ -606,9 +981,14 @@ async fn handle_bot_api(
 async fn handle_file_download(
     State(state): State<ProxyState>,
     Path((bot_seg, filepath)): Path<(String, String)>,
+    connect_info: Option<Extension<ConnectInfo<SocketAddr>>>,
     req: Request,
 ) -> Response {
     let started = Instant::now();
+    let peer_ip = connect_info.map(|Extension(ConnectInfo(addr))| addr.ip());
+    let client_info = extract_client_info(req.headers(), peer_ip, state.app.config.trust_proxy);
+    let quick_net = state.app.ip_enricher.resolve_quick(&client_info).await;
+
     state
         .app
         .metrics
@@ -623,15 +1003,16 @@ async fn handle_file_download(
             .fetch_add(1, Ordering::Relaxed);
         record_audit(
             &state.app,
-            NewAuditLog {
-                bot_id: None,
-                virtual_token_id: None,
-                method: "file_download".to_string(),
-                status_code: StatusCode::NOT_FOUND.as_u16(),
-                decision: "denied".to_string(),
-                duration_ms: elapsed_ms(started),
-                detail: "Missing 'bot' prefix in file path".to_string(),
-            },
+            make_audit(
+                None,
+                None,
+                "file_download".to_string(),
+                StatusCode::NOT_FOUND,
+                "denied",
+                started,
+                "Missing 'bot' prefix in file path".to_string(),
+                &quick_net,
+            ),
         );
         return tg_error_response(StatusCode::NOT_FOUND, "Not Found", None);
     };
@@ -653,15 +1034,16 @@ async fn handle_file_download(
             .fetch_add(1, Ordering::Relaxed);
         record_audit(
             &state.app,
-            NewAuditLog {
-                bot_id: None,
-                virtual_token_id: None,
-                method: "file_download".to_string(),
-                status_code: StatusCode::UNAUTHORIZED.as_u16(),
-                decision: "denied".to_string(),
-                duration_ms: elapsed_ms(started),
-                detail: "Unknown virtual token for file download".to_string(),
-            },
+            make_audit(
+                None,
+                None,
+                "file_download".to_string(),
+                StatusCode::UNAUTHORIZED,
+                "denied",
+                started,
+                "Unknown virtual token for file download".to_string(),
+                &quick_net,
+            ),
         );
         return tg_error_response(StatusCode::UNAUTHORIZED, "Unauthorized", None);
     };
@@ -674,21 +1056,78 @@ async fn handle_file_download(
             .fetch_add(1, Ordering::Relaxed);
         record_audit(
             &state.app,
-            NewAuditLog {
-                bot_id: Some(bot.id),
-                virtual_token_id: Some(token.id),
-                method: "file_download".to_string(),
-                status_code: StatusCode::FORBIDDEN.as_u16(),
-                decision: "denied".to_string(),
-                duration_ms: elapsed_ms(started),
-                detail: "Bot or virtual token is disabled".to_string(),
-            },
+            make_audit(
+                Some(bot.id),
+                Some(token.id),
+                "file_download".to_string(),
+                StatusCode::FORBIDDEN,
+                "denied",
+                started,
+                "Bot or virtual token is disabled".to_string(),
+                &quick_net,
+            ),
         );
         return tg_error_response(
             StatusCode::FORBIDDEN,
             "Forbidden: bot or virtual token is disabled",
             None,
         );
+    }
+
+    let net = if token.allowed_asns.is_empty() {
+        quick_net
+    } else {
+        state.app.ip_enricher.resolve_for_policy(&client_info).await
+    };
+
+    if let Err(reason) = policy::check_ip_allowed(&token, client_info.ip_addr)
+        .and_then(|_| policy::check_asn_allowed(&token, net.asn))
+    {
+        state
+            .app
+            .metrics
+            .requests_denied
+            .fetch_add(1, Ordering::Relaxed);
+        state
+            .app
+            .metrics
+            .security_blocks
+            .fetch_add(1, Ordering::Relaxed);
+        record_audit(
+            &state.app,
+            make_audit(
+                Some(bot.id),
+                Some(token.id),
+                "file_download".to_string(),
+                StatusCode::FORBIDDEN,
+                "denied",
+                started,
+                reason.clone(),
+                &net,
+            ),
+        );
+        state.app.ip_enricher.spawn_record_host(
+            Arc::clone(&state.app.store),
+            client_info.clone(),
+            "api_client",
+            Some(bot.id),
+            Some(token.id),
+            "file_download".to_string(),
+            String::new(),
+            true,
+        );
+        spawn_security_alert(
+            state.app.clone(),
+            SecurityAlertEvent::IpOrAsnBlocked {
+                bot,
+                token,
+                method: "file_download".to_string(),
+                reason: reason.clone(),
+                net,
+                user_agent: client_info.user_agent,
+            },
+        );
+        return tg_error_response(StatusCode::FORBIDDEN, format!("Forbidden: {reason}"), None);
     }
 
     if !token.allow_file_download {
@@ -699,15 +1138,16 @@ async fn handle_file_download(
             .fetch_add(1, Ordering::Relaxed);
         record_audit(
             &state.app,
-            NewAuditLog {
-                bot_id: Some(bot.id),
-                virtual_token_id: Some(token.id),
-                method: "file_download".to_string(),
-                status_code: StatusCode::FORBIDDEN.as_u16(),
-                decision: "denied".to_string(),
-                duration_ms: elapsed_ms(started),
-                detail: "File download is disabled for this token".to_string(),
-            },
+            make_audit(
+                Some(bot.id),
+                Some(token.id),
+                "file_download".to_string(),
+                StatusCode::FORBIDDEN,
+                "denied",
+                started,
+                "File download is disabled for this token".to_string(),
+                &net,
+            ),
         );
         return tg_error_response(
             StatusCode::FORBIDDEN,
@@ -724,15 +1164,16 @@ async fn handle_file_download(
             .fetch_add(1, Ordering::Relaxed);
         record_audit(
             &state.app,
-            NewAuditLog {
-                bot_id: Some(bot.id),
-                virtual_token_id: Some(token.id),
-                method: "file_download".to_string(),
-                status_code: StatusCode::TOO_MANY_REQUESTS.as_u16(),
-                decision: "rate_limited".to_string(),
-                duration_ms: elapsed_ms(started),
-                detail: format!("Rate limit exceeded; retry_after={retry_after}s"),
-            },
+            make_audit(
+                Some(bot.id),
+                Some(token.id),
+                "file_download".to_string(),
+                StatusCode::TOO_MANY_REQUESTS,
+                "rate_limited",
+                started,
+                format!("Rate limit exceeded; retry_after={retry_after}s"),
+                &net,
+            ),
         );
         return tg_error_response(
             StatusCode::TOO_MANY_REQUESTS,
@@ -762,15 +1203,16 @@ async fn handle_file_download(
                 .fetch_add(1, Ordering::Relaxed);
             record_audit(
                 &state.app,
-                NewAuditLog {
-                    bot_id: Some(bot.id),
-                    virtual_token_id: Some(token.id),
-                    method: "file_download".to_string(),
-                    status_code: StatusCode::FORBIDDEN.as_u16(),
-                    decision: "denied".to_string(),
-                    duration_ms: elapsed_ms(started),
-                    detail: format!("Rejected unsafe file path: {reason}"),
-                },
+                make_audit(
+                    Some(bot.id),
+                    Some(token.id),
+                    "file_download".to_string(),
+                    StatusCode::FORBIDDEN,
+                    "denied",
+                    started,
+                    format!("Rejected unsafe file path: {reason}"),
+                    &net,
+                ),
             );
             return tg_error_response(StatusCode::FORBIDDEN, "Forbidden: invalid file path", None);
         }
@@ -794,15 +1236,16 @@ async fn handle_file_download(
             .fetch_add(1, Ordering::Relaxed);
         record_audit(
             &state.app,
-            NewAuditLog {
-                bot_id: Some(bot.id),
-                virtual_token_id: Some(token.id),
-                method: "file_download".to_string(),
-                status_code: StatusCode::FORBIDDEN.as_u16(),
-                decision: "denied".to_string(),
-                duration_ms: elapsed_ms(started),
-                detail: "Canonical path escapes bot directory".to_string(),
-            },
+            make_audit(
+                Some(bot.id),
+                Some(token.id),
+                "file_download".to_string(),
+                StatusCode::FORBIDDEN,
+                "denied",
+                started,
+                "Canonical path escapes bot directory".to_string(),
+                &net,
+            ),
         );
         return tg_error_response(StatusCode::FORBIDDEN, "Forbidden: invalid file path", None);
     }
@@ -833,15 +1276,26 @@ async fn handle_file_download(
         .fetch_add(1, Ordering::Relaxed);
     record_audit(
         &state.app,
-        NewAuditLog {
-            bot_id: Some(bot.id),
-            virtual_token_id: Some(token.id),
-            method: "file_download".to_string(),
-            status_code: resp.status().as_u16(),
-            decision: "allowed".to_string(),
-            duration_ms: elapsed_ms(started),
-            detail: format!("Downloaded {}", rel_path.display()),
-        },
+        make_audit(
+            Some(bot.id),
+            Some(token.id),
+            "file_download".to_string(),
+            resp.status(),
+            "allowed",
+            started,
+            format!("Downloaded {}", rel_path.display()),
+            &net,
+        ),
+    );
+    state.app.ip_enricher.spawn_record_host(
+        Arc::clone(&state.app.store),
+        client_info,
+        "api_client",
+        Some(bot.id),
+        Some(token.id),
+        "file_download".to_string(),
+        rel_path.display().to_string(),
+        false,
     );
     spawn_touch_last_used(Arc::clone(&state.app.store), token.id);
 
@@ -951,6 +1405,41 @@ fn record_audit(app: &AppState, entry: NewAuditLog) {
     if app.audit_tx.try_send(entry).is_err() {
         app.metrics.audit_dropped.fetch_add(1, Ordering::Relaxed);
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn make_audit(
+    bot_id: Option<i64>,
+    virtual_token_id: Option<i64>,
+    method: String,
+    status_code: StatusCode,
+    decision: &str,
+    started: Instant,
+    detail: String,
+    net: &ResolvedClientNet,
+) -> NewAuditLog {
+    NewAuditLog {
+        bot_id,
+        virtual_token_id,
+        method,
+        status_code: status_code.as_u16(),
+        decision: decision.to_string(),
+        duration_ms: elapsed_ms(started),
+        detail,
+        client_ip: net.ip.clone(),
+        client_host: net.hostname.clone(),
+        client_asn: net.asn,
+        client_as_name: net.as_name.clone(),
+        client_country: net.country.clone(),
+        direction: "outbound".to_string(),
+    }
+}
+
+fn extract_url_from_query(query: &str) -> Option<String> {
+    url::form_urlencoded::parse(query.as_bytes())
+        .find(|(k, _)| k == "url")
+        .map(|(_, v)| v.trim().to_string())
+        .filter(|s| !s.is_empty())
 }
 
 fn spawn_touch_last_used(store: Arc<dyn StoreApi>, token_id: i64) {

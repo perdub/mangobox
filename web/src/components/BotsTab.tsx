@@ -22,12 +22,13 @@ import {
   Input,
   Modal,
   Select,
+  type BadgeTone,
 } from './ui';
 
-const INGRESS_TONES: Record<IngressMode, 'sky' | 'pink' | 'mango'> = {
-  managed_polling: 'sky',
-  managed_webhook: 'pink',
-  passthrough: 'mango',
+const INGRESS_TONES: Record<IngressMode, BadgeTone> = {
+  managed_polling: 'primary',
+  managed_webhook: 'primary',
+  passthrough: 'warning',
 };
 
 export function BotsTab({
@@ -179,8 +180,8 @@ export function BotsTab({
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-lg font-semibold text-white">{t.bots.title}</h2>
-          <p className="text-xs text-slate-400">{t.bots.subtitle}</p>
+          <h2 className="text-lg font-semibold text-on-surface">{t.bots.title}</h2>
+          <p className="text-xs text-on-surface-variant">{t.bots.subtitle}</p>
         </div>
         <Button variant="primary" size="sm" onClick={() => setAddOpen(true)}>
           <Plus className="h-4 w-4" />
@@ -190,7 +191,7 @@ export function BotsTab({
 
       {bots.length === 0 ? (
         <EmptyState
-          icon={<Bot className="h-6 w-6 text-[#38BDF8]" />}
+          icon={<Bot className="h-6 w-6 text-primary" />}
           title={t.bots.emptyTitle}
           description={t.bots.emptyDesc}
           action={
@@ -211,10 +212,10 @@ export function BotsTab({
                 <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
                   <div className="space-y-2">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-mono text-xs text-slate-500">#{bot.id}</span>
-                      <h3 className="text-sm font-semibold text-white">{bot.name}</h3>
+                      <span className="font-mono text-xs text-on-surface-variant">#{bot.id}</span>
+                      <h3 className="text-sm font-semibold text-on-surface">{bot.name}</h3>
                       {bot.username && (
-                        <span className="font-mono text-xs text-[#38BDF8]">@{bot.username}</span>
+                        <span className="font-mono text-xs text-primary">@{bot.username}</span>
                       )}
                       <Badge tone={bot.enabled ? 'success' : 'danger'}>
                         {bot.enabled ? t.common.enabled : t.common.disabled}
@@ -222,18 +223,18 @@ export function BotsTab({
                       <Badge tone={ingressTone}>{ingressLabel}</Badge>
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5 text-xs text-slate-400">
+                    <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5 text-xs text-on-surface-variant">
                       <span>
                         {t.bots.tgId}{' '}
-                        <code className="font-mono text-slate-200">{bot.tg_bot_id}</code>
+                        <code className="font-mono text-on-surface">{bot.tg_bot_id}</code>
                       </span>
                       <span>
                         {t.bots.token}{' '}
-                        <code className="font-mono text-slate-200">{bot.real_token_masked}</code>
+                        <code className="font-mono text-on-surface">{bot.real_token_masked}</code>
                       </span>
                       <span>
                         {t.bots.offset}{' '}
-                        <code className="font-mono text-slate-200 tabular-nums">
+                        <code className="font-mono text-on-surface tabular-nums">
                           {bot.last_update_offset}
                         </code>
                       </span>
@@ -243,8 +244,8 @@ export function BotsTab({
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2 text-xs">
-                      <span className="text-slate-500">{t.bots.webhookIngressUrl}</span>
-                      <code className="rounded border border-[#22283A] bg-[#0B0D14] px-2 py-0.5 font-mono text-[11px] text-slate-300">
+                      <span className="text-on-surface-variant">{t.bots.webhookIngressUrl}</span>
+                      <code className="rounded border border-outline-variant/70 bg-surface-container px-2 py-0.5 font-mono text-[11px] text-on-surface">
                         {bot.webhook_url}
                       </code>
                       <CopyButton value={bot.webhook_url} label={t.common.copy} />
@@ -282,7 +283,7 @@ export function BotsTab({
                       onClick={() => handleSyncWebhook(bot)}
                       title={t.bots.syncWebhookTitle}
                     >
-                      <Webhook className="h-3.5 w-3.5 text-[#F472B6]" />
+                      <Webhook className="h-3.5 w-3.5 text-primary" />
                       {t.bots.syncWebhook}
                     </Button>
 
@@ -292,7 +293,7 @@ export function BotsTab({
                       onClick={() => handleLogoutCloud(bot)}
                       title={t.bots.logoutCloudTitle}
                     >
-                      <CloudOff className="h-3.5 w-3.5 text-[#F59E0B]" />
+                      <CloudOff className="h-3.5 w-3.5 text-on-warning-container" />
                       {t.bots.logoutCloud}
                     </Button>
 
@@ -354,16 +355,16 @@ export function BotsTab({
             </Select>
           </Field>
 
-          <label className="flex items-start gap-2.5 rounded-lg border border-[#22283A] bg-[#0B0D14] p-3 text-xs text-slate-300 cursor-pointer">
+          <label className="flex items-start gap-2.5 rounded-lg border border-outline-variant/70 bg-surface-container p-3 text-xs text-on-surface cursor-pointer">
             <input
               type="checkbox"
               checked={logoutCloud}
               onChange={(e) => setLogoutCloud(e.target.checked)}
-              className="mt-0.5 rounded border-[#22283A] bg-[#131722] accent-[#F59E0B]"
+              className="mt-0.5 rounded border-outline-variant/70 bg-surface-low accent-[#F59E0B]"
             />
             <span>
-              <strong className="text-white">{t.bots.logoutCloudTitleCheck}</strong>
-              <span className="block text-[11px] text-slate-400">{t.bots.logoutCloudDesc}</span>
+              <strong className="text-on-surface">{t.bots.logoutCloudTitleCheck}</strong>
+              <span className="block text-[11px] text-on-surface-variant">{t.bots.logoutCloudDesc}</span>
             </span>
           </label>
 
@@ -436,10 +437,10 @@ export function BotsTab({
         subtitle={t.bots.deleteModalSubtitle}
       >
         <div className="space-y-4">
-          <p className="text-sm text-slate-300">
+          <p className="text-sm text-on-surface">
             {t.bots.deleteConfirmBefore}{' '}
-            <strong className="text-white">{deleteBot?.name}</strong> (
-            <code className="font-mono text-xs text-[#38BDF8]">
+            <strong className="text-on-surface">{deleteBot?.name}</strong> (
+            <code className="font-mono text-xs text-primary">
               @{deleteBot?.username || deleteBot?.tg_bot_id}
             </code>
             ){t.bots.deleteConfirmAfter}

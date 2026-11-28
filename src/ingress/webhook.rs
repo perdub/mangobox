@@ -1,9 +1,10 @@
+use std::net::SocketAddr;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::Bytes;
-use axum::extract::{Path, State};
+use axum::extract::{ConnectInfo, Extension, Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
@@ -11,7 +12,11 @@ use axum::{Json, Router};
 use subtle::ConstantTimeEq;
 
 use crate::config::AppConfig;
-use crate::models::{tg_error_response, AppState, BotRuntime, IngressMode, Metrics, StoreApi};
+use crate::models::{
+    now_iso, tg_error_response, AppState, BotRuntime, IngressMode, Metrics, NewAuditLog,
+    ObservedHostUpsert, StoreApi,
+};
+use crate::net_info::extract_client_info;
 
 /// Build the Axum router for incoming Telegram webhooks (`POST /tg-webhook/{bot_id}`).
 pub fn ingress_router(state: AppState) -> Router {
@@ -23,14 +28,29 @@ pub fn ingress_router(state: AppState) -> Router {
 async fn handle_tg_webhook(
     State(state): State<AppState>,
     Path(bot_id): Path<i64>,
+    connect_info: Option<Extension<ConnectInfo<SocketAddr>>>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    let peer_ip = connect_info.map(|Extension(ConnectInfo(addr))| addr.ip());
+    let client_info = extract_client_info(&headers, peer_ip, state.config.trust_proxy);
+    let net = state.ip_enricher.resolve_quick(&client_info).await;
+
     let bot = {
         let cache = state.store.cache().read().await;
         cache.bots_by_id.get(&bot_id).cloned()
     };
     let Some(bot) = bot else {
+        state.ip_enricher.spawn_record_host(
+            Arc::clone(&state.store),
+            client_info,
+            "update_sender",
+            Some(bot_id),
+            None,
+            "tg_webhook".to_string(),
+            String::new(),
+            true,
+        );
         return tg_error_response(StatusCode::NOT_FOUND, "Bot not found", None);
     };
 
@@ -38,6 +58,31 @@ async fn handle_tg_webhook(
         .get("X-Telegram-Bot-Api-Secret-Token")
         .and_then(|v| v.to_str().ok())
     else {
+        state.ip_enricher.spawn_record_host(
+            Arc::clone(&state.store),
+            client_info,
+            "update_sender",
+            Some(bot_id),
+            None,
+            "tg_webhook".to_string(),
+            bot.name.clone(),
+            true,
+        );
+        let _ = state.audit_tx.try_send(NewAuditLog {
+            bot_id: Some(bot_id),
+            virtual_token_id: None,
+            method: "tg_webhook".to_string(),
+            status_code: StatusCode::UNAUTHORIZED.as_u16(),
+            decision: "denied".to_string(),
+            duration_ms: 0,
+            detail: "Unauthorized: missing webhook secret token".to_string(),
+            client_ip: net.ip,
+            client_host: net.hostname,
+            client_asn: net.asn,
+            client_as_name: net.as_name,
+            client_country: net.country,
+            direction: "inbound".to_string(),
+        });
         return tg_error_response(
             StatusCode::UNAUTHORIZED,
             "Unauthorized: missing webhook secret token",
@@ -50,6 +95,31 @@ async fn handle_tg_webhook(
         .ct_eq(bot.webhook_secret.as_bytes())
         .into();
     if !secret_matches {
+        state.ip_enricher.spawn_record_host(
+            Arc::clone(&state.store),
+            client_info,
+            "update_sender",
+            Some(bot_id),
+            None,
+            "tg_webhook".to_string(),
+            bot.name.clone(),
+            true,
+        );
+        let _ = state.audit_tx.try_send(NewAuditLog {
+            bot_id: Some(bot_id),
+            virtual_token_id: None,
+            method: "tg_webhook".to_string(),
+            status_code: StatusCode::UNAUTHORIZED.as_u16(),
+            decision: "denied".to_string(),
+            duration_ms: 0,
+            detail: "Unauthorized: invalid webhook secret token".to_string(),
+            client_ip: net.ip,
+            client_host: net.hostname,
+            client_asn: net.asn,
+            client_as_name: net.as_name,
+            client_country: net.country,
+            direction: "inbound".to_string(),
+        });
         return tg_error_response(
             StatusCode::UNAUTHORIZED,
             "Unauthorized: invalid webhook secret token",
@@ -58,6 +128,16 @@ async fn handle_tg_webhook(
     }
 
     if !bot.enabled {
+        state.ip_enricher.spawn_record_host(
+            Arc::clone(&state.store),
+            client_info,
+            "update_sender",
+            Some(bot_id),
+            None,
+            "tg_webhook".to_string(),
+            bot.name.clone(),
+            true,
+        );
         return tg_error_response(StatusCode::FORBIDDEN, "Bot is disabled", None);
     }
 
@@ -67,6 +147,17 @@ async fn handle_tg_webhook(
             return tg_error_response(StatusCode::BAD_REQUEST, "Bad Request: invalid JSON", None);
         }
     };
+
+    state.ip_enricher.spawn_record_host(
+        Arc::clone(&state.store),
+        client_info,
+        "update_sender",
+        Some(bot_id),
+        None,
+        "tg_webhook".to_string(),
+        bot.name.clone(),
+        false,
+    );
 
     state
         .metrics
@@ -118,6 +209,30 @@ pub async fn deliver_webhook(
                     .fetch_add(1, Ordering::Relaxed);
                 if let Err(err) = store.clear_webhook_error(token_id).await {
                     tracing::warn!(token_id, error = %err, "Failed to clear webhook error");
+                }
+                if let Ok(parsed) = url::Url::parse(&url) {
+                    if let Some(host) = parsed.host_str() {
+                        let store_c = Arc::clone(&store);
+                        let host_owned = host.to_string();
+                        tokio::spawn(async move {
+                            let _ = store_c
+                                .upsert_observed_host(ObservedHostUpsert {
+                                    ip: host_owned.clone(),
+                                    hostname: host_owned.clone(),
+                                    asn: None,
+                                    as_name: String::new(),
+                                    country: String::new(),
+                                    role: "webhook_target".to_string(),
+                                    bot_id: Some(bot_id),
+                                    virtual_token_id: Some(token_id),
+                                    method: "deliverWebhook".to_string(),
+                                    target: host_owned,
+                                    blocked: false,
+                                    seen_at: now_iso(),
+                                })
+                                .await;
+                        });
+                    }
                 }
                 return;
             }

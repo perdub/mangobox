@@ -1,30 +1,30 @@
-import React, { useEffect, useState } from 'react';
-import { Check, Copy, X } from 'lucide-react';
+import { useEffect, useState, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes } from 'react';
+import { Check, Copy, Moon, Sun, X } from 'lucide-react';
 import { useI18n } from '../i18n';
+import { useTheme } from '../theme';
 
-export type BadgeTone = 'neutral' | 'pink' | 'sky' | 'mango' | 'success' | 'danger';
+export type BadgeTone = 'neutral' | 'primary' | 'success' | 'warning' | 'danger';
 
-const TONE_CLASSES: Record<BadgeTone, string> = {
-  neutral: 'bg-slate-800/80 text-slate-300 border-[#22283A]',
-  pink: 'bg-[#F472B6]/15 text-[#F472B6] border-[#F472B6]/30',
-  sky: 'bg-[#38BDF8]/15 text-[#38BDF8] border-[#38BDF8]/30',
-  mango: 'bg-[#F59E0B]/15 text-[#F59E0B] border-[#F59E0B]/30',
-  success: 'bg-[#34D399]/15 text-[#34D399] border-[#34D399]/30',
-  danger: 'bg-[#FB7185]/15 text-[#FB7185] border-[#FB7185]/30',
+const BADGE_CLASSES: Record<BadgeTone, string> = {
+  neutral: 'bg-surface-container text-on-surface-variant border-outline-variant',
+  primary: 'bg-primary-container text-on-primary-container border-primary/25',
+  success: 'bg-success-container text-on-success-container border-on-success-container/20',
+  warning: 'bg-warning-container text-on-warning-container border-on-warning-container/20',
+  danger: 'bg-error-container text-on-error-container border-on-error-container/25',
 };
 
 export function Badge({
-  children,
   tone = 'neutral',
+  children,
   className = '',
 }: {
-  children: React.ReactNode;
   tone?: BadgeTone;
+  children: ReactNode;
   className?: string;
 }) {
   return (
     <span
-      className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium leading-4 ${TONE_CLASSES[tone]} ${className}`}
+      className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs font-medium tracking-tight ${BADGE_CLASSES[tone]} ${className}`}
     >
       {children}
     </span>
@@ -35,44 +35,55 @@ export function Card({
   children,
   className = '',
 }: {
-  children: React.ReactNode;
+  children: ReactNode;
   className?: string;
 }) {
   return (
     <div
-      className={`rounded-xl border border-[#22283A] bg-[#131722] shadow-sm ${className}`}
+      className={`rounded-2xl border border-outline-variant/70 bg-surface-low shadow-m3-1 ${className}`}
     >
       {children}
     </div>
   );
 }
 
-export interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
-  variant?: 'primary' | 'secondary' | 'danger' | 'ghost';
-  size?: 'sm' | 'md';
-}
+type ButtonVariant = 'primary' | 'tonal' | 'secondary' | 'ghost' | 'danger';
+type ButtonSize = 'sm' | 'md';
 
 export function Button({
   variant = 'secondary',
   size = 'md',
-  className = '',
   children,
-  ...rest
-}: ButtonProps) {
-  const sizeCls = size === 'sm' ? 'px-2.5 py-1.5 text-xs' : 'px-3.5 py-2 text-sm';
-  const variantCls =
-    variant === 'primary'
-      ? 'bg-[#F59E0B] text-[#0B0D14] font-semibold hover:bg-[#fbbf24] border border-transparent'
-      : variant === 'danger'
-        ? 'bg-[#FB7185]/15 text-[#FB7185] border border-[#FB7185]/30 hover:bg-[#FB7185]/25'
-        : variant === 'ghost'
-          ? 'bg-transparent text-slate-300 border border-transparent hover:bg-[#181D2B] hover:text-white'
-          : 'bg-[#181D2B] text-slate-200 border border-[#22283A] hover:border-[#34405E] hover:bg-[#1E2436]';
+  className = '',
+  type = 'button',
+  ...props
+}: React.ButtonHTMLAttributes<HTMLButtonElement> & {
+  variant?: ButtonVariant;
+  size?: ButtonSize;
+}) {
+  const variantCls: Record<ButtonVariant, string> = {
+    primary:
+      'rounded-full bg-primary text-on-primary hover:opacity-90 font-semibold border border-transparent shadow-m3-1',
+    tonal:
+      'rounded-xl bg-primary-container text-on-primary-container hover:opacity-90 font-medium border border-transparent',
+    secondary:
+      'rounded-xl bg-surface-container hover:bg-surface-high text-on-surface border border-outline-variant font-medium',
+    ghost:
+      'rounded-xl bg-transparent hover:bg-surface-high text-on-surface-variant hover:text-on-surface border border-transparent font-medium',
+    danger:
+      'rounded-xl bg-error-container hover:opacity-90 text-on-error-container border border-on-error-container/25 font-medium',
+  };
+
+  const sizeCls: Record<ButtonSize, string> = {
+    sm: 'px-3 py-1.5 text-xs min-h-[34px]',
+    md: 'px-4 py-2 text-sm min-h-[40px]',
+  };
 
   return (
     <button
-      {...rest}
-      className={`inline-flex items-center justify-center gap-1.5 rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${sizeCls} ${variantCls} ${className}`}
+      type={type}
+      className={`inline-flex items-center justify-center gap-2 whitespace-nowrap transition duration-150 disabled:cursor-not-allowed disabled:opacity-50 ${variantCls[variant]} ${sizeCls[size]} ${className}`}
+      {...props}
     >
       {children}
     </button>
@@ -81,12 +92,12 @@ export function Button({
 
 export function Input({
   className = '',
-  ...rest
-}: React.InputHTMLAttributes<HTMLInputElement>) {
+  ...props
+}: InputHTMLAttributes<HTMLInputElement>) {
   return (
     <input
-      {...rest}
-      className={`w-full rounded-lg border border-[#22283A] bg-[#0B0D14] px-3 py-2 text-sm text-slate-100 placeholder-slate-500 outline-none transition-colors focus:border-[#38BDF8] ${className}`}
+      className={`w-full min-h-[40px] rounded-lg border border-outline-variant bg-surface-low px-3 py-2 text-sm text-on-surface placeholder-on-surface-variant/60 transition duration-150 focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/25 ${className}`}
+      {...props}
     />
   );
 }
@@ -94,12 +105,12 @@ export function Input({
 export function Select({
   className = '',
   children,
-  ...rest
-}: React.SelectHTMLAttributes<HTMLSelectElement>) {
+  ...props
+}: SelectHTMLAttributes<HTMLSelectElement>) {
   return (
     <select
-      {...rest}
-      className={`w-full rounded-lg border border-[#22283A] bg-[#0B0D14] px-3 py-2 text-sm text-slate-100 outline-none transition-colors focus:border-[#38BDF8] ${className}`}
+      className={`w-full min-h-[40px] rounded-lg border border-outline-variant bg-surface-low px-3 py-2 text-sm text-on-surface transition duration-150 focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/25 ${className}`}
+      {...props}
     >
       {children}
     </select>
@@ -109,18 +120,24 @@ export function Select({
 export function Field({
   label,
   hint,
+  htmlFor,
   children,
 }: {
   label: string;
   hint?: string;
-  children: React.ReactNode;
+  htmlFor?: string;
+  children: ReactNode;
 }) {
   return (
-    <label className="block space-y-1.5">
-      <span className="block text-xs font-medium text-slate-300">{label}</span>
+    <div className="space-y-1.5">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <label htmlFor={htmlFor} className="text-xs font-medium text-on-surface">
+          {label}
+        </label>
+        {hint && <span className="text-[11px] text-on-surface-variant">{hint}</span>}
+      </div>
       {children}
-      {hint && <span className="block text-[11px] text-slate-500">{hint}</span>}
-    </label>
+    </div>
   );
 }
 
@@ -137,46 +154,55 @@ export function Modal({
   title: string;
   subtitle?: string;
   maxWidth?: string;
-  children: React.ReactNode;
+  children: ReactNode;
 }) {
   const { t } = useI18n();
 
   useEffect(() => {
     if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onClose();
+      }
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
   }, [open, onClose]);
 
   if (!open) return null;
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-3 backdrop-blur-[2px] sm:p-4"
       onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (e.target === e.currentTarget) {
+          onClose();
+        }
       }}
+      role="dialog"
+      aria-modal="true"
+      aria-label={title}
     >
       <div
-        className={`w-full ${maxWidth} max-h-[90vh] flex flex-col rounded-xl border border-[#22283A] bg-[#131722] shadow-2xl`}
+        className={`relative flex max-h-[90vh] w-full flex-col overflow-hidden rounded-3xl border border-outline-variant bg-surface-low shadow-m3-3 ${maxWidth}`}
       >
-        <div className="flex items-start justify-between gap-4 border-b border-[#22283A] px-5 py-4">
-          <div>
-            <h2 className="text-base font-semibold text-white">{title}</h2>
-            {subtitle && <p className="mt-0.5 text-xs text-slate-400">{subtitle}</p>}
+        <div className="flex items-start justify-between gap-4 border-b border-outline-variant/60 px-6 py-4">
+          <div className="min-w-0">
+            <h2 className="text-base font-semibold text-on-surface">{title}</h2>
+            {subtitle && (
+              <p className="mt-0.5 text-xs text-on-surface-variant">{subtitle}</p>
+            )}
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="rounded-lg p-1 text-slate-400 hover:bg-[#181D2B] hover:text-white"
+            className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-on-surface-variant transition hover:bg-surface-high hover:text-on-surface"
             aria-label={t.common.closeModal}
           >
-            <X className="h-4 w-4" />
+            <X className="h-5 w-5" />
           </button>
         </div>
-        <div className="overflow-y-auto px-5 py-4">{children}</div>
+        <div className="overflow-y-auto px-6 py-5">{children}</div>
       </div>
     </div>
   );
@@ -189,27 +215,27 @@ export function CopyButton({
 }: {
   value: string;
   label?: string;
-  size?: 'sm' | 'md';
+  size?: ButtonSize;
 }) {
   const { t } = useI18n();
   const [copied, setCopied] = useState(false);
 
-  async function handleCopy() {
+  const handleCopy = async () => {
     try {
       await navigator.clipboard.writeText(value);
       setCopied(true);
-      setTimeout(() => setCopied(false), 1800);
+      window.setTimeout(() => setCopied(false), 1600);
     } catch {
-      // ignore clipboard errors
+      // clipboard unavailable
     }
-  }
+  };
 
   return (
-    <Button type="button" variant="secondary" size={size} onClick={handleCopy}>
+    <Button variant="secondary" size={size} onClick={handleCopy}>
       {copied ? (
         <>
-          <Check className="h-3.5 w-3.5 text-[#34D399]" />
-          <span className="text-[#34D399]">{t.common.copied}</span>
+          <Check className="h-3.5 w-3.5 text-on-success-container" />
+          <span className="text-on-success-container">{t.common.copied}</span>
         </>
       ) : (
         <>
@@ -226,36 +252,48 @@ export function LangToggle({ className = '' }: { className?: string }) {
 
   return (
     <div
-      className={`inline-flex items-center rounded-lg border border-[#22283A] bg-[#0B0D14] p-0.5 font-mono text-[11px] ${className}`}
+      className={`inline-flex items-center rounded-full border border-outline-variant bg-surface-container p-0.5 text-xs font-medium ${className}`}
       role="group"
       aria-label={t.common.language}
     >
-      <button
-        type="button"
-        onClick={() => setLang('en')}
-        aria-pressed={lang === 'en'}
-        className={`rounded-md px-2 py-0.5 font-semibold transition-colors ${
-          lang === 'en'
-            ? 'bg-[#181D2B] text-[#38BDF8]'
-            : 'text-slate-400 hover:text-slate-200'
-        }`}
-      >
-        EN
-      </button>
-      <span className="px-0.5 text-slate-600 select-none">|</span>
-      <button
-        type="button"
-        onClick={() => setLang('ru')}
-        aria-pressed={lang === 'ru'}
-        className={`rounded-md px-2 py-0.5 font-semibold transition-colors ${
-          lang === 'ru'
-            ? 'bg-[#181D2B] text-[#F472B6]'
-            : 'text-slate-400 hover:text-slate-200'
-        }`}
-      >
-        RU
-      </button>
+      {(['en', 'ru'] as const).map((code) => {
+        const active = lang === code;
+        return (
+          <button
+            key={code}
+            type="button"
+            onClick={() => setLang(code)}
+            aria-pressed={active}
+            className={`min-h-[32px] rounded-full px-3 py-1 transition duration-150 ${
+              active
+                ? 'bg-primary-container text-on-primary-container font-semibold'
+                : 'text-on-surface-variant hover:text-on-surface'
+            }`}
+          >
+            {code.toUpperCase()}
+          </button>
+        );
+      })}
     </div>
+  );
+}
+
+export function ThemeToggle({ className = '' }: { className?: string }) {
+  const { theme, toggleTheme } = useTheme();
+  const { t } = useI18n();
+  const isDark = theme === 'dark';
+
+  return (
+    <button
+      type="button"
+      onClick={toggleTheme}
+      aria-label={`${t.common.themeLabel}: ${isDark ? t.common.darkTheme : t.common.lightTheme}`}
+      title={isDark ? t.common.lightTheme : t.common.darkTheme}
+      className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-full border border-outline-variant bg-surface-container px-3 py-1 text-xs font-medium text-on-surface transition duration-150 hover:bg-surface-high ${className}`}
+    >
+      {isDark ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
+      <span>{isDark ? t.common.darkTheme : t.common.lightTheme}</span>
+    </button>
   );
 }
 
@@ -265,19 +303,19 @@ export function EmptyState({
   description,
   action,
 }: {
-  icon: React.ReactNode;
+  icon: ReactNode;
   title: string;
   description: string;
-  action?: React.ReactNode;
+  action?: ReactNode;
 }) {
   return (
-    <Card className="flex flex-col items-center justify-center px-6 py-12 text-center">
-      <div className="mb-3 rounded-xl border border-[#22283A] bg-[#0B0D14] p-3 text-slate-400">
+    <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-outline-variant bg-surface-low px-6 py-12 text-center">
+      <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-primary-container text-on-primary-container">
         {icon}
       </div>
-      <h3 className="text-sm font-semibold text-white">{title}</h3>
-      <p className="mt-1 max-w-md text-xs text-slate-400">{description}</p>
+      <h3 className="text-sm font-semibold text-on-surface">{title}</h3>
+      <p className="mt-1 max-w-md text-xs text-on-surface-variant">{description}</p>
       {action && <div className="mt-4">{action}</div>}
-    </Card>
+    </div>
   );
 }

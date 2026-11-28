@@ -7,12 +7,18 @@ import type {
   CreateBotRequest,
   CreatedTokenDto,
   CreateTokenRequest,
+  DailyReportRunResultDto,
+  DailyReportSummaryDto,
+  ObservedHostQueryParams,
+  ObservedHostRow,
   RecentUpdateEntry,
   TelegramBackupConfigDto,
   TelegramBackupRunResultDto,
+  TelegramSecurityConfigDto,
   TokenPublicDto,
   UpdateBotRequest,
   UpdateTelegramBackupRequest,
+  UpdateTelegramSecurityRequest,
   UpdateTokenPatch,
 } from './types';
 
@@ -91,6 +97,38 @@ async function request<T>(
     return undefined as T;
   }
   return JSON.parse(text) as T;
+}
+
+async function downloadFile(urlPath: string, fallbackName: string): Promise<string> {
+  const res = await fetch(urlPath, {
+    method: 'GET',
+    credentials: 'include',
+    headers: {
+      'X-Requested-With': 'XMLHttpRequest',
+    },
+  });
+  if (res.status === 401) {
+    if (onUnauthorized) onUnauthorized();
+    throw new ApiError(401, 'Unauthorized');
+  }
+  if (!res.ok) {
+    throw new ApiError(res.status, await parseErrorMessage(res));
+  }
+
+  const disp = res.headers.get('Content-Disposition') ?? '';
+  const match = /filename="?([^";\n]+)"?/i.exec(disp);
+  const filename = match?.[1] || fallbackName;
+
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+  return filename;
 }
 
 export const api = {
@@ -188,6 +226,7 @@ export const api = {
       sp.set('virtual_token_id', String(params.virtual_token_id));
     }
     if (params.decision) sp.set('decision', params.decision);
+    if (params.client_ip) sp.set('client_ip', params.client_ip);
     if (params.limit !== undefined) sp.set('limit', String(params.limit));
     if (params.offset !== undefined) sp.set('offset', String(params.offset));
     const qs = sp.toString();
@@ -198,36 +237,11 @@ export const api = {
     return request('/admin/api/maintenance/cleanup', { method: 'POST' });
   },
 
-  async downloadBackup(): Promise<string> {
-    const res = await fetch('/admin/api/maintenance/backup', {
-      method: 'GET',
-      credentials: 'include',
-      headers: {
-        'X-Requested-With': 'XMLHttpRequest',
-      },
-    });
-    if (res.status === 401) {
-      if (onUnauthorized) onUnauthorized();
-      throw new ApiError(401, 'Unauthorized');
-    }
-    if (!res.ok) {
-      throw new ApiError(res.status, await parseErrorMessage(res));
-    }
-
-    const disp = res.headers.get('Content-Disposition') ?? '';
-    const match = /filename="?([^";\n]+)"?/i.exec(disp);
-    const filename = match?.[1] || `mangobox-backup-${new Date().toISOString().slice(0, 10)}.sqlite`;
-
-    const blob = await res.blob();
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
-    return filename;
+  downloadBackup(): Promise<string> {
+    return downloadFile(
+      '/admin/api/maintenance/backup',
+      `mangobox-backup-${new Date().toISOString().slice(0, 10)}.sqlite`,
+    );
   },
 
   getTelegramBackup(): Promise<TelegramBackupConfigDto> {
@@ -245,6 +259,43 @@ export const api = {
 
   runTelegramBackup(): Promise<TelegramBackupRunResultDto> {
     return request('/admin/api/maintenance/telegram-backup/run', {
+      method: 'POST',
+    });
+  },
+
+  getObservedHosts(params: ObservedHostQueryParams = {}): Promise<ObservedHostRow[]> {
+    const sp = new URLSearchParams();
+    if (params.role) sp.set('role', params.role);
+    if (params.bot_id !== undefined) sp.set('bot_id', String(params.bot_id));
+    if (params.limit !== undefined) sp.set('limit', String(params.limit));
+    const qs = sp.toString();
+    return request(`/admin/api/security/hosts${qs ? `?${qs}` : ''}`);
+  },
+
+  getSecuritySummary(windowHours = 24): Promise<DailyReportSummaryDto> {
+    return request(`/admin/api/security/summary?window_hours=${encodeURIComponent(String(windowHours))}`);
+  },
+
+  getSecurityConfig(): Promise<TelegramSecurityConfigDto> {
+    return request('/admin/api/security/config');
+  },
+
+  saveSecurityConfig(body: UpdateTelegramSecurityRequest): Promise<TelegramSecurityConfigDto> {
+    return request('/admin/api/security/config', {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    });
+  },
+
+  downloadDailyReportPdf(windowHours = 24): Promise<string> {
+    return downloadFile(
+      `/admin/api/reports/daily.pdf?window_hours=${encodeURIComponent(String(windowHours))}`,
+      `mangobox-report-${new Date().toISOString().slice(0, 10)}.pdf`,
+    );
+  },
+
+  sendDailyReport(): Promise<DailyReportRunResultDto> {
+    return request('/admin/api/reports/daily/send', {
       method: 'POST',
     });
   },

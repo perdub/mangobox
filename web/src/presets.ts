@@ -13,7 +13,7 @@ export interface TokenPresetConfig {
   key: PresetKey;
   label: string;
   tagline: string;
-  badgeColor: 'pink' | 'sky' | 'mango' | 'success' | 'neutral';
+  badgeColor: 'primary' | 'warning' | 'success' | 'neutral';
   suggestedName: string;
   allow_methods: string[];
   deny_methods: string[];
@@ -53,7 +53,7 @@ const PRESET_COPY: Record<
     },
     alerts_send_only: {
       label: 'Alerts / Send-only',
-      tagline: 'Outbound notifications only — no updates, no file downloads',
+      tagline: 'Outbound notifications only: no updates, no file downloads',
     },
     payments_callback: {
       label: 'Payments / Callback Microservice',
@@ -81,7 +81,7 @@ const PRESET_COPY: Record<
     },
     alerts_send_only: {
       label: 'Алерты / Только отправка',
-      tagline: 'Только исходящие уведомления — без апдейтов и скачивания файлов',
+      tagline: 'Только исходящие уведомления, без апдейтов и скачивания файлов',
     },
     payments_callback: {
       label: 'Платежи / Микросервис коллбэков',
@@ -97,7 +97,7 @@ const PRESET_COPY: Record<
 const BASE_PRESETS: Omit<TokenPresetConfig, 'label' | 'tagline' | 'hint'>[] = [
   {
     key: 'main_full',
-    badgeColor: 'pink',
+    badgeColor: 'primary',
     suggestedName: 'main-bot',
     allow_methods: ['*'],
     deny_methods: [],
@@ -116,10 +116,10 @@ const BASE_PRESETS: Omit<TokenPresetConfig, 'label' | 'tagline' | 'hint'>[] = [
   },
   {
     key: 'worker_sticky',
-    badgeColor: 'sky',
+    badgeColor: 'primary',
     suggestedName: 'worker-replica',
     allow_methods: ['*'],
-    deny_methods: ['logOut', 'close'],
+    deny_methods: ['setWebhook', 'deleteWebhook', 'logOut', 'close'],
     allowed_chat_ids: [],
     allow_file_download: true,
     rate_limit_rps: 25,
@@ -135,7 +135,7 @@ const BASE_PRESETS: Omit<TokenPresetConfig, 'label' | 'tagline' | 'hint'>[] = [
   },
   {
     key: 'dev_laptop',
-    badgeColor: 'mango',
+    badgeColor: 'warning',
     suggestedName: 'dev-laptop',
     allow_methods: ['*'],
     deny_methods: ['setWebhook', 'deleteWebhook', 'logOut', 'close'],
@@ -165,7 +165,7 @@ const BASE_PRESETS: Omit<TokenPresetConfig, 'label' | 'tagline' | 'hint'>[] = [
       'editMessageCaption',
       'deleteMessage',
     ],
-    deny_methods: [],
+    deny_methods: ['setWebhook', 'deleteWebhook', 'logOut', 'close'],
     allowed_chat_ids: [],
     allow_file_download: false,
     rate_limit_rps: 10,
@@ -181,7 +181,7 @@ const BASE_PRESETS: Omit<TokenPresetConfig, 'label' | 'tagline' | 'hint'>[] = [
   },
   {
     key: 'payments_callback',
-    badgeColor: 'pink',
+    badgeColor: 'primary',
     suggestedName: 'payments-svc',
     allow_methods: [
       'getMe',
@@ -195,7 +195,7 @@ const BASE_PRESETS: Omit<TokenPresetConfig, 'label' | 'tagline' | 'hint'>[] = [
       'editMessageReplyMarkup',
       'refundStarPayment',
     ],
-    deny_methods: [],
+    deny_methods: ['setWebhook', 'deleteWebhook', 'logOut', 'close'],
     allowed_chat_ids: [],
     allow_file_download: false,
     rate_limit_rps: 20,

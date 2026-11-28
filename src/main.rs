@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -6,7 +7,7 @@ use anyhow::{Context, Result};
 use axum::Router;
 use chrono::Utc;
 use tokio::net::TcpListener;
-use tokio::sync::{watch, Notify, RwLock};
+use tokio::sync::{watch, Mutex, Notify, RwLock};
 use tower_http::trace::TraceLayer;
 use tracing_subscriber::EnvFilter;
 
@@ -19,9 +20,11 @@ use mangobox::janitor;
 use mangobox::metrics::metrics_router;
 use mangobox::models::{
     AppState, CreateBotInput, Metrics, StoreApi, SupervisorStatus, UpdateRouterApi,
-    UpdateTelegramBackupRequest,
+    UpdateTelegramBackupRequest, UpdateTelegramSecurityRequest,
 };
+use mangobox::net_info::IpEnricher;
 use mangobox::proxy;
+use mangobox::report;
 use mangobox::store::SqliteStore;
 use mangobox::supervisor;
 
@@ -71,6 +74,12 @@ async fn main() -> Result<()> {
     let update_router: Arc<dyn UpdateRouterApi> = update_router_impl.clone();
 
     let backup_notify = Arc::new(Notify::new());
+    let report_notify = Arc::new(Notify::new());
+    let ip_enricher = Arc::new(IpEnricher::new(
+        http_client.clone(),
+        config.asn_lookup_enabled,
+        config.asn_lookup_url.clone(),
+    ));
 
     let state = AppState {
         config: config.clone(),
@@ -81,6 +90,9 @@ async fn main() -> Result<()> {
         supervisor_status: supervisor_status.clone(),
         audit_tx,
         backup_notify: backup_notify.clone(),
+        report_notify: report_notify.clone(),
+        ip_enricher,
+        alert_cooldowns: Arc::new(Mutex::new(HashMap::new())),
         started_at: Utc::now(),
     };
 
@@ -100,7 +112,9 @@ async fn main() -> Result<()> {
 
     bootstrap_bots(&config, store.as_ref(), &http_client).await;
     sync_telegram_backup_from_env(&config, store.as_ref()).await;
+    sync_telegram_security_from_env(&config, store.as_ref()).await;
     backup::spawn_telegram_backup_scheduler(state.clone(), backup_notify, shutdown_rx.clone());
+    report::spawn_daily_report_scheduler(state.clone(), shutdown_rx.clone());
 
     if let Err(err) = update_router.sync_all_bots().await {
         tracing::warn!(error = %err, "Initial bot ingress synchronization completed with warnings");
@@ -341,6 +355,39 @@ async fn sync_telegram_backup_from_env(config: &AppConfig, store: &dyn StoreApi)
             interval_hours = config.backup_tg_interval_hours.max(1),
             "Synchronized Telegram SQLite backup settings from ENV"
         );
+    }
+}
+
+async fn sync_telegram_security_from_env(config: &AppConfig, store: &dyn StoreApi) {
+    let raw_bot_ref = config.report_tg_bot_id.or(config.backup_tg_bot_id);
+    let chat_id = config.report_tg_chat_id.or(config.backup_tg_chat_id);
+    let Some(chat_id) = chat_id else {
+        return;
+    };
+
+    let resolved_bot_id = match raw_bot_ref {
+        Some(ref_id) => {
+            let cache = store.cache().read().await;
+            if cache.bots_by_id.contains_key(&ref_id) {
+                Some(ref_id)
+            } else {
+                cache.bot_id_by_tg_id.get(&ref_id).copied()
+            }
+        }
+        None => None,
+    };
+
+    let thread_id = config.report_tg_thread_id.or(config.backup_tg_thread_id);
+    let input = UpdateTelegramSecurityRequest {
+        alerts_enabled: config.security_alerts_tg_enabled,
+        daily_report_enabled: config.report_tg_enabled,
+        bot_id: resolved_bot_id,
+        chat_id: Some(chat_id),
+        message_thread_id: thread_id,
+        report_hour_utc: config.report_tg_hour_utc.min(23),
+    };
+    if let Err(err) = store.save_telegram_security_config(input).await {
+        tracing::warn!(error = %err, "Failed to sync Telegram security/report settings from ENV");
     }
 }
 
