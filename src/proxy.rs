@@ -19,7 +19,7 @@ use crate::models::{
     now_iso, tg_error_response, AppState, BotRuntime, GetUpdatesParams, IngressMode, NewAuditLog,
     ObservedHostUpsert, StoreApi, UpdateTokenPatch, VirtualTokenRecord,
 };
-use crate::net_info::{extract_client_info, ResolvedClientNet};
+use crate::net_info::{extract_client_info, ExtractedClientInfo, ResolvedClientNet};
 use crate::policy::{self, PolicyEngine};
 use crate::report::{spawn_security_alert, SecurityAlertEvent};
 
@@ -211,55 +211,20 @@ async fn handle_bot_api(
     if let Err(reason) = policy::check_ip_allowed(&token, client_info.ip_addr)
         .and_then(|_| policy::check_asn_allowed(&token, net.asn))
     {
-        state
-            .app
-            .metrics
-            .requests_denied
-            .fetch_add(1, Ordering::Relaxed);
-        state
-            .app
-            .metrics
-            .security_blocks
-            .fetch_add(1, Ordering::Relaxed);
-        record_audit(
-            &state.app,
-            make_audit(
-                Some(bot.id),
-                Some(token.id),
-                method.clone(),
-                StatusCode::UNAUTHORIZED,
-                "denied",
-                started,
-                reason.clone(),
-                &net,
-            ),
-        );
-        state.app.ip_enricher.spawn_record_host(
-            Arc::clone(&state.app.store),
-            client_info.clone(),
-            "api_client",
-            Some(bot.id),
-            Some(token.id),
-            method.clone(),
-            String::new(),
-            true,
-        );
-        spawn_security_alert(
-            state.app.clone(),
-            SecurityAlertEvent::IpOrAsnBlocked {
-                bot,
-                token,
-                method,
-                reason: reason.clone(),
-                net,
-                user_agent: client_info.user_agent,
-            },
-        );
-        return tg_error_response(
-            StatusCode::UNAUTHORIZED,
-            "Unauthorized: invalid token specified",
-            None,
-        );
+        return deny_policy_violation(PolicyDenialContext {
+            app: &state.app,
+            bot,
+            token,
+            method,
+            reason,
+            target_detail: String::new(),
+            started,
+            net: &net,
+            client_info,
+            force_unauthorized: true,
+            ip_or_asn_event: true,
+        })
+        .await;
     }
 
     let query = req.uri().query().map(ToOwned::to_owned);
@@ -275,15 +240,9 @@ async fn handle_bot_api(
     let mut buffered_body: Option<Bytes> = None;
     let mut body_opt = Some(req.into_body());
 
-    if let Err(rejection) =
-        policy::evaluate_method_policy(&state.app.config.hard_deny_methods, &token, &method)
+    if let Err(reason) =
+        policy::check_method_allowed(&state.app.config.hard_deny_methods, &token, &method)
     {
-        state
-            .app
-            .metrics
-            .requests_denied
-            .fetch_add(1, Ordering::Relaxed);
-
         let mut target_hint = query
             .as_deref()
             .and_then(extract_url_from_query)
@@ -306,76 +265,20 @@ async fn handle_bot_api(
             }
         }
 
-        let mut detail = rejection.reason.clone();
-        let mut auto_disabled = false;
-        if token.auto_block_on_blacklist && rejection.is_blacklist_trigger() {
-            let patch = UpdateTokenPatch {
-                enabled: Some(false),
-                ..Default::default()
-            };
-            if let Ok(Some(_)) = state.app.store.update_virtual_token(token.id, patch).await {
-                auto_disabled = true;
-                state
-                    .app
-                    .metrics
-                    .security_blocks
-                    .fetch_add(1, Ordering::Relaxed);
-                state
-                    .app
-                    .metrics
-                    .tokens_auto_blocked
-                    .fetch_add(1, Ordering::Relaxed);
-                detail = format!("{}; virtual token auto-disabled", rejection.reason);
-            }
-        }
-
-        let (resp_status, resp_desc) = if auto_disabled {
-            (
-                StatusCode::UNAUTHORIZED,
-                "Unauthorized: invalid token specified",
-            )
-        } else {
-            (StatusCode::FORBIDDEN, "Forbidden")
-        };
-
-        record_audit(
-            &state.app,
-            make_audit(
-                Some(bot.id),
-                Some(token.id),
-                method.clone(),
-                resp_status,
-                "denied",
-                started,
-                detail.clone(),
-                &net,
-            ),
-        );
-        state.app.ip_enricher.spawn_record_host(
-            Arc::clone(&state.app.store),
-            client_info.clone(),
-            "api_client",
-            Some(bot.id),
-            Some(token.id),
-            method.clone(),
-            target_hint.clone(),
-            true,
-        );
-        if auto_disabled {
-            spawn_security_alert(
-                state.app.clone(),
-                SecurityAlertEvent::BlacklistTokenAutoBlocked {
-                    bot,
-                    token,
-                    method,
-                    target_detail: target_hint,
-                    reason: rejection.reason,
-                    net,
-                    user_agent: client_info.user_agent,
-                },
-            );
-        }
-        return tg_error_response(resp_status, resp_desc, None);
+        return deny_policy_violation(PolicyDenialContext {
+            app: &state.app,
+            bot,
+            token,
+            method,
+            reason,
+            target_detail: target_hint,
+            started,
+            net: &net,
+            client_info,
+            force_unauthorized: false,
+            ip_or_asn_event: false,
+        })
+        .await;
     }
 
     if let Err(retry_after) = state.policy.check_rate_limit(&token).await {
@@ -425,35 +328,20 @@ async fn handle_bot_api(
         // Check query string first so large (>10MB) uploads with ?chat_id=... stream unbuffered.
         if let Some(qid) = policy::extract_chat_id_from_query(query.as_deref()) {
             if let Err(reason) = policy::check_chat_id_allowed(&token, &method, Some(qid)) {
-                state
-                    .app
-                    .metrics
-                    .requests_denied
-                    .fetch_add(1, Ordering::Relaxed);
-                record_audit(
-                    &state.app,
-                    make_audit(
-                        Some(bot.id),
-                        Some(token.id),
-                        method.clone(),
-                        StatusCode::FORBIDDEN,
-                        "denied",
-                        started,
-                        reason.clone(),
-                        &net,
-                    ),
-                );
-                state.app.ip_enricher.spawn_record_host(
-                    Arc::clone(&state.app.store),
-                    client_info,
-                    "api_client",
-                    Some(bot.id),
-                    Some(token.id),
+                return deny_policy_violation(PolicyDenialContext {
+                    app: &state.app,
+                    bot,
+                    token,
                     method,
-                    String::new(),
-                    true,
-                );
-                return tg_error_response(StatusCode::FORBIDDEN, "Forbidden", None);
+                    reason,
+                    target_detail: format!("chat_id={qid}"),
+                    started,
+                    net: &net,
+                    client_info,
+                    force_unauthorized: false,
+                    ip_or_asn_event: false,
+                })
+                .await;
             }
         } else if policy::method_requires_chat_id(&method) || has_body_headers {
             let req_body = body_opt.take().expect("body present");
@@ -495,194 +383,97 @@ async fn handle_bot_api(
             .await;
 
             if let Err(reason) = policy::check_chat_id_allowed(&token, &method, chat_id) {
-                state
-                    .app
-                    .metrics
-                    .requests_denied
-                    .fetch_add(1, Ordering::Relaxed);
-                record_audit(
-                    &state.app,
-                    make_audit(
-                        Some(bot.id),
-                        Some(token.id),
-                        method.clone(),
-                        StatusCode::FORBIDDEN,
-                        "denied",
-                        started,
-                        reason.clone(),
-                        &net,
-                    ),
-                );
-                state.app.ip_enricher.spawn_record_host(
-                    Arc::clone(&state.app.store),
-                    client_info,
-                    "api_client",
-                    Some(bot.id),
-                    Some(token.id),
+                let target_detail = chat_id
+                    .map(|id| format!("chat_id={id}"))
+                    .unwrap_or_else(|| "chat_id=missing".to_string());
+                return deny_policy_violation(PolicyDenialContext {
+                    app: &state.app,
+                    bot,
+                    token,
                     method,
-                    String::new(),
-                    true,
-                );
-                return tg_error_response(StatusCode::FORBIDDEN, "Forbidden", None);
+                    reason,
+                    target_detail,
+                    started,
+                    net: &net,
+                    client_info,
+                    force_unauthorized: false,
+                    ip_or_asn_event: false,
+                })
+                .await;
             }
 
             buffered_body = Some(bytes);
         } else if let Err(reason) = policy::check_chat_id_allowed(&token, &method, None) {
-            state
-                .app
-                .metrics
-                .requests_denied
-                .fetch_add(1, Ordering::Relaxed);
-            record_audit(
-                &state.app,
-                make_audit(
-                    Some(bot.id),
-                    Some(token.id),
-                    method.clone(),
-                    StatusCode::FORBIDDEN,
-                    "denied",
-                    started,
-                    reason.clone(),
-                    &net,
-                ),
-            );
-            state.app.ip_enricher.spawn_record_host(
-                Arc::clone(&state.app.store),
-                client_info,
-                "api_client",
-                Some(bot.id),
-                Some(token.id),
+            return deny_policy_violation(PolicyDenialContext {
+                app: &state.app,
+                bot,
+                token,
                 method,
-                String::new(),
-                true,
-            );
-            return tg_error_response(StatusCode::FORBIDDEN, "Forbidden", None);
+                reason,
+                target_detail: "chat_id=missing".to_string(),
+                started,
+                net: &net,
+                client_info,
+                force_unauthorized: false,
+                ip_or_asn_event: false,
+            })
+            .await;
         }
     }
 
     let method_lower = method.to_ascii_lowercase();
-    if bot.ingress_mode != IngressMode::Passthrough
-        && matches!(
-            method_lower.as_str(),
-            "getupdates" | "setwebhook" | "deletewebhook" | "getwebhookinfo"
-        )
-    {
-        if !token.allow_updates {
-            state
-                .app
-                .metrics
-                .requests_denied
-                .fetch_add(1, Ordering::Relaxed);
-
-            let mut target_hint = query
-                .as_deref()
-                .and_then(extract_url_from_query)
-                .unwrap_or_default();
-            if target_hint.is_empty() && method_lower == "setwebhook" {
-                if let Some(bytes) = buffered_body.as_ref() {
-                    let params =
-                        parse_params_as_json(query.as_deref(), content_type.as_deref(), bytes)
-                            .await;
+    let is_update_method = matches!(
+        method_lower.as_str(),
+        "getupdates" | "setwebhook" | "deletewebhook" | "getwebhookinfo"
+    );
+    if is_update_method && !token.allow_updates {
+        let mut target_hint = query
+            .as_deref()
+            .and_then(extract_url_from_query)
+            .unwrap_or_default();
+        if target_hint.is_empty() && method_lower == "setwebhook" {
+            if let Some(bytes) = buffered_body.as_ref() {
+                let params =
+                    parse_params_as_json(query.as_deref(), content_type.as_deref(), bytes).await;
+                target_hint = params
+                    .get("url")
+                    .and_then(|v| v.as_str())
+                    .map(|s| redact_token(s.trim(), &bot.real_token))
+                    .unwrap_or_default();
+            } else if let Some(req_body) = body_opt.take() {
+                if let Ok(peek_bytes) = to_bytes(req_body, 16 * 1024).await {
+                    let params = parse_params_as_json(
+                        query.as_deref(),
+                        content_type.as_deref(),
+                        &peek_bytes,
+                    )
+                    .await;
                     target_hint = params
                         .get("url")
                         .and_then(|v| v.as_str())
                         .map(|s| redact_token(s.trim(), &bot.real_token))
                         .unwrap_or_default();
-                } else if let Some(req_body) = body_opt.take() {
-                    if let Ok(peek_bytes) = to_bytes(req_body, 16 * 1024).await {
-                        let params = parse_params_as_json(
-                            query.as_deref(),
-                            content_type.as_deref(),
-                            &peek_bytes,
-                        )
-                        .await;
-                        target_hint = params
-                            .get("url")
-                            .and_then(|v| v.as_str())
-                            .map(|s| redact_token(s.trim(), &bot.real_token))
-                            .unwrap_or_default();
-                    }
                 }
             }
-
-            let mut detail = "Virtual token is not permitted to receive updates".to_string();
-            let mut auto_disabled = false;
-            if token.auto_block_on_blacklist
-                && matches!(
-                    method_lower.as_str(),
-                    "setwebhook" | "deletewebhook" | "getwebhookinfo"
-                )
-            {
-                let patch = UpdateTokenPatch {
-                    enabled: Some(false),
-                    ..Default::default()
-                };
-                if let Ok(Some(_)) = state.app.store.update_virtual_token(token.id, patch).await {
-                    auto_disabled = true;
-                    state
-                        .app
-                        .metrics
-                        .security_blocks
-                        .fetch_add(1, Ordering::Relaxed);
-                    state
-                        .app
-                        .metrics
-                        .tokens_auto_blocked
-                        .fetch_add(1, Ordering::Relaxed);
-                    detail = "Unauthorized webhook control attempt; virtual token auto-disabled"
-                        .to_string();
-                }
-            }
-
-            let (resp_status, resp_desc) = if auto_disabled {
-                (
-                    StatusCode::UNAUTHORIZED,
-                    "Unauthorized: invalid token specified",
-                )
-            } else {
-                (StatusCode::FORBIDDEN, "Forbidden")
-            };
-
-            record_audit(
-                &state.app,
-                make_audit(
-                    Some(bot.id),
-                    Some(token.id),
-                    method.clone(),
-                    resp_status,
-                    "denied",
-                    started,
-                    detail.clone(),
-                    &net,
-                ),
-            );
-            state.app.ip_enricher.spawn_record_host(
-                Arc::clone(&state.app.store),
-                client_info.clone(),
-                "api_client",
-                Some(bot.id),
-                Some(token.id),
-                method.clone(),
-                target_hint.clone(),
-                true,
-            );
-            if auto_disabled {
-                spawn_security_alert(
-                    state.app.clone(),
-                    SecurityAlertEvent::BlacklistTokenAutoBlocked {
-                        bot,
-                        token,
-                        method,
-                        target_detail: target_hint,
-                        reason: detail.clone(),
-                        net,
-                        user_agent: client_info.user_agent,
-                    },
-                );
-            }
-            return tg_error_response(resp_status, resp_desc, None);
         }
 
+        return deny_policy_violation(PolicyDenialContext {
+            app: &state.app,
+            bot,
+            token,
+            method,
+            reason: "Virtual token is not permitted to receive updates".to_string(),
+            target_detail: target_hint,
+            started,
+            net: &net,
+            client_info,
+            force_unauthorized: false,
+            ip_or_asn_event: false,
+        })
+        .await;
+    }
+
+    if bot.ingress_mode != IngressMode::Passthrough && is_update_method {
         let body_bytes = match buffered_body.take() {
             Some(b) => b,
             None => {
@@ -1116,77 +907,37 @@ async fn handle_file_download(
     if let Err(reason) = policy::check_ip_allowed(&token, client_info.ip_addr)
         .and_then(|_| policy::check_asn_allowed(&token, net.asn))
     {
-        state
-            .app
-            .metrics
-            .requests_denied
-            .fetch_add(1, Ordering::Relaxed);
-        state
-            .app
-            .metrics
-            .security_blocks
-            .fetch_add(1, Ordering::Relaxed);
-        record_audit(
-            &state.app,
-            make_audit(
-                Some(bot.id),
-                Some(token.id),
-                "file_download".to_string(),
-                StatusCode::UNAUTHORIZED,
-                "denied",
-                started,
-                reason.clone(),
-                &net,
-            ),
-        );
-        state.app.ip_enricher.spawn_record_host(
-            Arc::clone(&state.app.store),
-            client_info.clone(),
-            "api_client",
-            Some(bot.id),
-            Some(token.id),
-            "file_download".to_string(),
-            String::new(),
-            true,
-        );
-        spawn_security_alert(
-            state.app.clone(),
-            SecurityAlertEvent::IpOrAsnBlocked {
-                bot,
-                token,
-                method: "file_download".to_string(),
-                reason: reason.clone(),
-                net,
-                user_agent: client_info.user_agent,
-            },
-        );
-        return tg_error_response(
-            StatusCode::UNAUTHORIZED,
-            "Unauthorized: invalid token specified",
-            None,
-        );
+        return deny_policy_violation(PolicyDenialContext {
+            app: &state.app,
+            bot,
+            token,
+            method: "file_download".to_string(),
+            reason,
+            target_detail: String::new(),
+            started,
+            net: &net,
+            client_info,
+            force_unauthorized: true,
+            ip_or_asn_event: true,
+        })
+        .await;
     }
 
     if !token.allow_file_download {
-        state
-            .app
-            .metrics
-            .requests_denied
-            .fetch_add(1, Ordering::Relaxed);
-        record_audit(
-            &state.app,
-            make_audit(
-                Some(bot.id),
-                Some(token.id),
-                "file_download".to_string(),
-                StatusCode::FORBIDDEN,
-                "denied",
-                started,
-                "File download is disabled for this token".to_string(),
-                &net,
-            ),
-        );
-        return tg_error_response(StatusCode::FORBIDDEN, "Forbidden", None);
+        return deny_policy_violation(PolicyDenialContext {
+            app: &state.app,
+            bot,
+            token,
+            method: "file_download".to_string(),
+            reason: "File download is disabled for this token".to_string(),
+            target_detail: String::new(),
+            started,
+            net: &net,
+            client_info,
+            force_unauthorized: false,
+            ip_or_asn_event: false,
+        })
+        .await;
     }
 
     if let Err(retry_after) = state.policy.check_rate_limit(&token).await {
@@ -1432,6 +1183,123 @@ async fn lookup_token_cloned(
     cache
         .lookup_token_by_raw(raw_vtoken)
         .map(|(t, b)| (t.clone(), b.clone()))
+}
+
+struct PolicyDenialContext<'a> {
+    app: &'a AppState,
+    bot: BotRuntime,
+    token: VirtualTokenRecord,
+    method: String,
+    reason: String,
+    target_detail: String,
+    started: Instant,
+    net: &'a ResolvedClientNet,
+    client_info: ExtractedClientInfo,
+    force_unauthorized: bool,
+    ip_or_asn_event: bool,
+}
+
+async fn deny_policy_violation(ctx: PolicyDenialContext<'_>) -> Response {
+    ctx.app
+        .metrics
+        .requests_denied
+        .fetch_add(1, Ordering::Relaxed);
+    if ctx.ip_or_asn_event {
+        ctx.app
+            .metrics
+            .security_blocks
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
+    let mut detail = ctx.reason.clone();
+    let mut auto_disabled = false;
+    if ctx.token.auto_block_on_blacklist {
+        let patch = UpdateTokenPatch {
+            enabled: Some(false),
+            ..Default::default()
+        };
+        if let Ok(Some(_)) = ctx
+            .app
+            .store
+            .update_virtual_token(ctx.token.id, patch)
+            .await
+        {
+            auto_disabled = true;
+            if !ctx.ip_or_asn_event {
+                ctx.app
+                    .metrics
+                    .security_blocks
+                    .fetch_add(1, Ordering::Relaxed);
+            }
+            ctx.app
+                .metrics
+                .tokens_auto_blocked
+                .fetch_add(1, Ordering::Relaxed);
+            detail = format!("{}; virtual token auto-disabled", ctx.reason);
+        }
+    }
+
+    let (resp_status, resp_desc) = if auto_disabled || ctx.force_unauthorized {
+        (
+            StatusCode::UNAUTHORIZED,
+            "Unauthorized: invalid token specified",
+        )
+    } else {
+        (StatusCode::FORBIDDEN, "Forbidden")
+    };
+
+    record_audit(
+        ctx.app,
+        make_audit(
+            Some(ctx.bot.id),
+            Some(ctx.token.id),
+            ctx.method.clone(),
+            resp_status,
+            "denied",
+            ctx.started,
+            detail,
+            ctx.net,
+        ),
+    );
+    ctx.app.ip_enricher.spawn_record_host(
+        Arc::clone(&ctx.app.store),
+        ctx.client_info.clone(),
+        "api_client",
+        Some(ctx.bot.id),
+        Some(ctx.token.id),
+        ctx.method.clone(),
+        ctx.target_detail.clone(),
+        true,
+    );
+
+    if auto_disabled {
+        spawn_security_alert(
+            ctx.app.clone(),
+            SecurityAlertEvent::BlacklistTokenAutoBlocked {
+                bot: ctx.bot,
+                token: ctx.token,
+                method: ctx.method,
+                target_detail: ctx.target_detail,
+                reason: ctx.reason,
+                net: ctx.net.clone(),
+                user_agent: ctx.client_info.user_agent,
+            },
+        );
+    } else if ctx.ip_or_asn_event {
+        spawn_security_alert(
+            ctx.app.clone(),
+            SecurityAlertEvent::IpOrAsnBlocked {
+                bot: ctx.bot,
+                token: ctx.token,
+                method: ctx.method,
+                reason: ctx.reason,
+                net: ctx.net.clone(),
+                user_agent: ctx.client_info.user_agent,
+            },
+        );
+    }
+
+    tg_error_response(resp_status, resp_desc, None)
 }
 
 fn record_audit(app: &AppState, entry: NewAuditLog) {

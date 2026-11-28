@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { AlertTriangle, Code2, Globe, KeyRound } from 'lucide-react';
+import { AlertTriangle, Code2, Globe, KeyRound, Power, RotateCw } from 'lucide-react';
 import { useI18n } from '../i18n';
 import type { CreatedTokenDto } from '../types';
 import { resolveGatewayBaseUrl } from '../utils/format';
@@ -19,11 +19,17 @@ export function TokenRevealModal({
   created,
   publicBaseUrl,
   mode,
+  regenerating = false,
+  onRegenerate,
+  onEnable,
   onClose,
 }: {
   created: CreatedTokenDto | null;
   publicBaseUrl?: string;
   mode: 'create' | 'rotate';
+  regenerating?: boolean;
+  onRegenerate?: () => void;
+  onEnable?: () => void;
   onClose: () => void;
 }) {
   const { t } = useI18n();
@@ -237,7 +243,32 @@ func main() {
           </div>
         </div>
 
-        <div className="flex justify-end pt-1">
+        {!created.token.enabled && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-none border border-on-error-container/25 bg-error-container p-3 text-xs text-on-error-container">
+            <span>{t.tokenReveal.disabledNotice}</span>
+            {onEnable && (
+              <Button size="sm" disabled={regenerating} onClick={onEnable}>
+                <Power className="h-3.5 w-3.5" />
+                <span>{t.tokenReveal.enableNow}</span>
+              </Button>
+            )}
+          </div>
+        )}
+
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+          <div>
+            {onRegenerate && (
+              <Button
+                type="button"
+                disabled={regenerating}
+                onClick={onRegenerate}
+                title={t.tokens.rotateTitle}
+              >
+                <RotateCw className={`h-3.5 w-3.5 text-on-warning-container ${regenerating ? 'animate-spin' : ''}`} />
+                <span>{t.tokenReveal.regenerateButton}</span>
+              </Button>
+            )}
+          </div>
           <Button variant="primary" onClick={onClose}>
             {t.tokenReveal.doneButton}
           </Button>

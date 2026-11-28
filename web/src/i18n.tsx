@@ -332,6 +332,9 @@ export interface Translations {
     copyEndpoint: string;
     sdkQuickstart: (baseUrl: string) => string;
     copySnippet: string;
+    regenerateButton: string;
+    disabledNotice: string;
+    enableNow: string;
     doneButton: string;
   };
   updates: {
@@ -757,8 +760,8 @@ const EN: Translations = {
     pollingModeAfter: 'polling',
     lastUsed: 'Last used:',
     webhookError: 'Webhook error',
-    rotate: 'Rotate',
-    rotateTitle: 'Generate a new plain_token and invalidate the old one',
+    rotate: 'Regenerate',
+    rotateTitle: 'Quickly generate a new token and revoke the previous one',
     createModalTitle: 'Create Virtual Token',
     createModalSubtitle:
       'Start from a curated preset or customize RBAC, rate limits, and update routing.',
@@ -823,8 +826,8 @@ const EN: Translations = {
       allowedIpsHint: 'e.g. 203.0.113.0/24, 10.0.0.5 (empty = allow all)',
       allowedAsns: 'Allowed ASNs',
       allowedAsnsHint: 'e.g. AS13335, 24940 (empty = allow all)',
-      autoBlockBlacklist: 'Auto-disable token on blacklisted event',
-      autoBlockBlacklistHint: 'Immediately lock token and alert Telegram if a blacklisted method or unauthorized webhook control is called',
+      autoBlockBlacklist: 'Auto-disable token on any policy violation',
+      autoBlockBlacklistHint: 'Immediately lock token and alert Telegram on blocked or non-whitelisted methods, disallowed chats, disallowed IP/ASN, or update polling/webhooks on send-only tokens',
     },
     toasts: {
       selectBotFirst: 'Select a bot first.',
@@ -833,13 +836,13 @@ const EN: Translations = {
       updateFailed: 'Update failed.',
       toggled: (name, enabled) => `${name} ${enabled ? 'disabled' : 'enabled'}.`,
       toggleFailed: 'Toggle failed.',
-      rotateFailed: 'Rotate failed.',
+      rotateFailed: 'Failed to regenerate token.',
       deleted: 'Virtual token deleted.',
       deleteFailed: 'Delete failed.',
     },
   },
   tokenReveal: {
-    rotatedTitle: (name) => `Virtual Token Rotated: ${name}`,
+    rotatedTitle: (name) => `Token Regenerated: ${name}`,
     createdTitle: (name) => `Virtual Token Created: ${name}`,
     subtitle:
       'Copy this token now. MangoBox stores only its SHA-256 hash and cannot display it again.',
@@ -851,6 +854,9 @@ const EN: Translations = {
     copyEndpoint: 'Copy Endpoint',
     sdkQuickstart: (baseUrl) => `SDK & CLI Quickstart (${baseUrl})`,
     copySnippet: 'Copy Snippet',
+    regenerateButton: 'Regenerate',
+    disabledNotice: 'This token is currently disabled (e.g. after an auto-lockdown).',
+    enableNow: 'Enable token',
     doneButton: "Done, I've Saved the Token",
   },
   updates: {
@@ -1278,8 +1284,8 @@ const RU: Translations = {
     pollingModeAfter: '',
     lastUsed: 'Использован:',
     webhookError: 'Ошибка вебхука',
-    rotate: 'Ротация',
-    rotateTitle: 'Выпустить новый токен и отозвать предыдущий',
+    rotate: 'Перегенерировать',
+    rotateTitle: 'Быстро выпустить новый токен и отозвать предыдущий',
     createModalTitle: 'Создать виртуальный токен',
     createModalSubtitle:
       'Выберите готовый пресет или настройте RBAC, лимиты и маршрутизацию апдейтов вручную.',
@@ -1344,8 +1350,8 @@ const RU: Translations = {
       allowedIpsHint: 'напр. 203.0.113.0/24, 10.0.0.5 (пусто = все IP)',
       allowedAsns: 'Разрешённые ASN',
       allowedAsnsHint: 'напр. AS13335, 24940 (пусто = все ASN)',
-      autoBlockBlacklist: 'Автоблокировка токена при событии из чёрного списка',
-      autoBlockBlacklistHint: 'Мгновенно отключает токен и шлёт уведомление в Telegram при вызове запрещённого метода или чужого setWebhook',
+      autoBlockBlacklist: 'Автоблокировка токена при любом нарушении политики',
+      autoBlockBlacklistHint: 'Мгновенно отключает токен и шлёт уведомление в Telegram при запрещённом/неразрешённом методе, чужом chat_id, неразрешённом IP/ASN или попытке получить апдейты с send-only токена',
     },
     toasts: {
       selectBotFirst: 'Сначала выберите бота.',
@@ -1354,13 +1360,13 @@ const RU: Translations = {
       updateFailed: 'Не удалось обновить токен.',
       toggled: (name, enabled) => `${name} ${enabled ? 'отключён' : 'включён'}.`,
       toggleFailed: 'Не удалось изменить статус.',
-      rotateFailed: 'Не удалось выполнить ротацию токена.',
+      rotateFailed: 'Не удалось перегенерировать токен.',
       deleted: 'Виртуальный токен удалён.',
       deleteFailed: 'Не удалось удалить токен.',
     },
   },
   tokenReveal: {
-    rotatedTitle: (name) => `Токен перевыпущен: ${name}`,
+    rotatedTitle: (name) => `Токен перегенерирован: ${name}`,
     createdTitle: (name) => `Виртуальный токен создан: ${name}`,
     subtitle:
       'Скопируйте токен сейчас. MangoBox хранит только его SHA-256 хэш и не сможет показать его снова.',
@@ -1372,6 +1378,9 @@ const RU: Translations = {
     copyEndpoint: 'Копировать URL',
     sdkQuickstart: (baseUrl) => `Быстрый старт SDK и cURL (${baseUrl})`,
     copySnippet: 'Копировать код',
+    regenerateButton: 'Перегенерировать',
+    disabledNotice: 'Этот токен сейчас отключён (например, после автоблокировки).',
+    enableNow: 'Включить токен',
     doneButton: 'Готово, я сохранил токен',
   },
   updates: {

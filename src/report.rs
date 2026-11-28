@@ -95,7 +95,7 @@ pub fn spawn_security_alert(state: AppState, event: SecurityAlertEvent) {
                 user_agent,
                 ..
             } => (
-                "CRITICAL: Virtual Token Auto-Disabled (Blacklist Trigger)",
+                "CRITICAL: Virtual Token Auto-Disabled (Security Policy Trigger)",
                 "LOCKDOWN",
                 format!("lockdown:{}:{}:{}", token.id, net.ip, method),
                 true,

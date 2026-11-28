@@ -2290,7 +2290,19 @@ async fn test_security_blacklist_auto_lockdown_ip_asn_hosts_and_pdf_report() {
     assert_eq!(fw_json["token"]["comment"], "Cloudflare worker key");
     let fw_plain = fw_json["plain_token"].as_str().unwrap().to_string();
 
-    // Disallowed IP via Cloudflare header -> stealth 401 invalid token response
+    // Allowed IP + Allowed ASN + Country -> 200 OK first (also records api_client host)
+    let ok_fw_resp = h
+        .client
+        .get(h.url(&format!("/bot{fw_plain}/getMe")))
+        .header("CF-Connecting-IP", "198.51.100.42")
+        .header("CF-ASN", "AS13335")
+        .header("CF-IPCountry", "DE")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ok_fw_resp.status(), StatusCode::OK);
+
+    // Disallowed IP via Cloudflare header -> stealth 401 AND auto-disables token
     let bad_ip_resp = h
         .client
         .get(h.url(&format!("/bot{fw_plain}/getMe")))
@@ -2305,10 +2317,40 @@ async fn test_security_blacklist_auto_lockdown_ip_asn_hosts_and_pdf_report() {
     assert!(!bad_ip_body.contains("allowed_ips"));
     assert!(!bad_ip_body.to_lowercase().contains("virtual"));
 
-    // Allowed IP, wrong ASN -> stealth 401 invalid token response
-    let bad_asn_resp = h
+    // Even valid IP/ASN fails now because token was auto-disabled
+    let fw_after_lock = h
         .client
         .get(h.url(&format!("/bot{fw_plain}/getMe")))
+        .header("CF-Connecting-IP", "198.51.100.42")
+        .header("CF-ASN", "AS13335")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(fw_after_lock.status(), StatusCode::UNAUTHORIZED);
+
+    // Separate token verifying wrong ASN also auto-disables token
+    let fw_asn_resp = h
+        .client
+        .post(h.url("/admin/api/tokens"))
+        .bearer_auth(api_key)
+        .json(&json!({
+            "bot_id": bot.id,
+            "name": "fw-asn-token",
+            "allow_methods": ["getMe"],
+            "allowed_ips": ["198.51.100.0/24"],
+            "allowed_asns": [13335],
+            "auto_block_on_blacklist": true
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(fw_asn_resp.status(), StatusCode::CREATED);
+    let fw_asn_json: Value = fw_asn_resp.json().await.unwrap();
+    let fw_asn_plain = fw_asn_json["plain_token"].as_str().unwrap().to_string();
+
+    let bad_asn_resp = h
+        .client
+        .get(h.url(&format!("/bot{fw_asn_plain}/getMe")))
         .header("CF-Connecting-IP", "198.51.100.42")
         .header("CF-ASN", "AS15169")
         .send()
@@ -2320,17 +2362,15 @@ async fn test_security_blacklist_auto_lockdown_ip_asn_hosts_and_pdf_report() {
     assert!(!bad_asn_body.contains("allowed_asns"));
     assert!(!bad_asn_body.to_lowercase().contains("virtual"));
 
-    // Allowed IP + Allowed ASN + Country -> 200 OK
-    let ok_fw_resp = h
+    let fw_asn_after = h
         .client
-        .get(h.url(&format!("/bot{fw_plain}/getMe")))
+        .get(h.url(&format!("/bot{fw_asn_plain}/getMe")))
         .header("CF-Connecting-IP", "198.51.100.42")
         .header("CF-ASN", "AS13335")
-        .header("CF-IPCountry", "DE")
         .send()
         .await
         .unwrap();
-    assert_eq!(ok_fw_resp.status(), StatusCode::OK);
+    assert_eq!(fw_asn_after.status(), StatusCode::UNAUTHORIZED);
 
     // 3. Stolen token tries blacklisted setWebhook -> auto-disabled, stealth 401 response + Telegram security alert
     let lock_tok_resp = h
@@ -2426,6 +2466,116 @@ async fn test_security_blacklist_auto_lockdown_ip_asn_hosts_and_pdf_report() {
         .unwrap();
     assert_eq!(probe_follow.status(), StatusCode::UNAUTHORIZED);
 
+    // 3c. Method not in whitelist (empty deny_methods) -> auto-disables token
+    let wl_tok_resp = h
+        .client
+        .post(h.url("/admin/api/tokens"))
+        .bearer_auth(api_key)
+        .json(&json!({
+            "bot_id": bot.id,
+            "name": "wl-only",
+            "allow_methods": ["getMe", "sendMessage"],
+            "deny_methods": [],
+            "auto_block_on_blacklist": true
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(wl_tok_resp.status(), StatusCode::CREATED);
+    let wl_json: Value = wl_tok_resp.json().await.unwrap();
+    let wl_id = wl_json["token"]["id"].as_i64().unwrap();
+    let wl_plain = wl_json["plain_token"].as_str().unwrap().to_string();
+
+    let wl_deny = h
+        .client
+        .post(h.url(&format!("/bot{wl_plain}/deleteMessage")))
+        .json(&json!({ "chat_id": 1001, "message_id": 1 }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(wl_deny.status(), StatusCode::UNAUTHORIZED);
+    let wl_follow = h
+        .client
+        .get(h.url(&format!("/bot{wl_plain}/getMe")))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(wl_follow.status(), StatusCode::UNAUTHORIZED);
+
+    // 3d. Disallowed chat_id -> auto-disables token
+    let chat_tok_resp = h
+        .client
+        .post(h.url("/admin/api/tokens"))
+        .bearer_auth(api_key)
+        .json(&json!({
+            "bot_id": bot.id,
+            "name": "chat-scoped",
+            "allow_methods": ["*"],
+            "allowed_chat_ids": [1001],
+            "auto_block_on_blacklist": true
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(chat_tok_resp.status(), StatusCode::CREATED);
+    let chat_json: Value = chat_tok_resp.json().await.unwrap();
+    let chat_id_tok = chat_json["token"]["id"].as_i64().unwrap();
+    let chat_plain = chat_json["plain_token"].as_str().unwrap().to_string();
+
+    let bad_chat_lock = h
+        .client
+        .post(h.url(&format!("/bot{chat_plain}/sendMessage")))
+        .json(&json!({ "chat_id": 9999, "text": "intruder" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_chat_lock.status(), StatusCode::UNAUTHORIZED);
+    let good_chat_after = h
+        .client
+        .post(h.url(&format!("/bot{chat_plain}/sendMessage")))
+        .json(&json!({ "chat_id": 1001, "text": "after-lock" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(good_chat_after.status(), StatusCode::UNAUTHORIZED);
+
+    // 3e. Send-only token (allow_updates=false) calling getUpdates -> auto-disables token
+    let send_only_resp = h
+        .client
+        .post(h.url("/admin/api/tokens"))
+        .bearer_auth(api_key)
+        .json(&json!({
+            "bot_id": bot.id,
+            "name": "send-only-lock",
+            "allow_methods": ["*"],
+            "allow_updates": false,
+            "update_mode": "none",
+            "auto_block_on_blacklist": true
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(send_only_resp.status(), StatusCode::CREATED);
+    let send_only_json: Value = send_only_resp.json().await.unwrap();
+    let send_only_id = send_only_json["token"]["id"].as_i64().unwrap();
+    let send_only_plain = send_only_json["plain_token"].as_str().unwrap().to_string();
+
+    let get_updates_lock = h
+        .client
+        .post(h.url(&format!("/bot{send_only_plain}/getUpdates")))
+        .json(&json!({ "timeout": 0 }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(get_updates_lock.status(), StatusCode::UNAUTHORIZED);
+    let send_only_after = h
+        .client
+        .get(h.url(&format!("/bot{send_only_plain}/getMe")))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(send_only_after.status(), StatusCode::UNAUTHORIZED);
+
     let tokens_after: Value = h
         .client
         .get(h.url(&format!("/admin/api/tokens?bot_id={}", bot.id)))
@@ -2436,20 +2586,15 @@ async fn test_security_blacklist_auto_lockdown_ip_asn_hosts_and_pdf_report() {
         .json()
         .await
         .unwrap();
-    let disabled_tok = tokens_after
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|t| t["id"].as_i64() == Some(lock_id))
-        .unwrap();
-    assert_eq!(disabled_tok["enabled"], false);
-    let disabled_probe = tokens_after
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|t| t["id"].as_i64() == Some(probe_id))
-        .unwrap();
-    assert_eq!(disabled_probe["enabled"], false);
+    for expected_disabled_id in [lock_id, probe_id, wl_id, chat_id_tok, send_only_id] {
+        let tok_entry = tokens_after
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["id"].as_i64() == Some(expected_disabled_id))
+            .unwrap();
+        assert_eq!(tok_entry["enabled"], false);
+    }
 
     // Poll briefly for async Telegram security alert sendMessage
     let mut found_alert = false;

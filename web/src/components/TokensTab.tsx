@@ -731,6 +731,7 @@ export function TokensTab({
                           </Button>
                           <Button size="sm" disabled={busy} onClick={() => handleRotate(tk)} title={t.tokens.rotateTitle} aria-label={t.tokens.rotate}>
                             <RotateCw className="h-3.5 w-3.5 text-on-warning-container" />
+                            <span>{t.tokens.rotate}</span>
                           </Button>
                           <Button size="sm" variant="danger" disabled={busy} onClick={() => setDeleteTarget(tk)} aria-label="Delete">
                             <Trash2 className="h-3.5 w-3.5" />
@@ -1076,13 +1077,29 @@ export function TokensTab({
             isEdit
           />
 
-          <div className="flex justify-end gap-2 border-t border-outline-variant/70 pt-4">
-            <Button type="button" onClick={() => setEditingToken(null)}>
-              {t.common.cancel}
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-outline-variant/70 pt-4">
+            <Button
+              type="button"
+              disabled={submitting || (editingToken ? busyId === editingToken.id : false)}
+              onClick={async () => {
+                if (!editingToken) return;
+                const target = editingToken;
+                setEditingToken(null);
+                await handleRotate(target);
+              }}
+              title={t.tokens.rotateTitle}
+            >
+              <RotateCw className="h-3.5 w-3.5 text-on-warning-container" />
+              <span>{t.tokens.rotate}</span>
             </Button>
-            <Button type="submit" variant="primary" disabled={submitting}>
-              {submitting ? t.common.saving : t.common.saveChanges}
-            </Button>
+            <div className="flex justify-end gap-2">
+              <Button type="button" onClick={() => setEditingToken(null)}>
+                {t.common.cancel}
+              </Button>
+              <Button type="submit" variant="primary" disabled={submitting}>
+                {submitting ? t.common.saving : t.common.saveChanges}
+              </Button>
+            </div>
           </div>
         </form>
       </Modal>
@@ -1122,6 +1139,49 @@ export function TokensTab({
         created={revealState?.dto ?? null}
         mode={revealState?.mode ?? 'create'}
         publicBaseUrl={publicBaseUrl}
+        regenerating={
+          revealState ? busyId === revealState.dto.token.id : false
+        }
+        onRegenerate={
+          revealState
+            ? () => {
+                void handleRotate(revealState.dto.token);
+              }
+            : undefined
+        }
+        onEnable={
+          revealState && !revealState.dto.token.enabled
+            ? async () => {
+                const tok = revealState.dto.token;
+                setBusyId(tok.id);
+                try {
+                  await api.updateToken(tok.id, { enabled: true });
+                  setRevealState((prev) =>
+                    prev
+                      ? {
+                          ...prev,
+                          dto: {
+                            ...prev.dto,
+                            token: { ...prev.dto.token, enabled: true },
+                          },
+                        }
+                      : null,
+                  );
+                  onNotify(t.tokens.toasts.toggled(tok.name, false));
+                  await onReload();
+                } catch (err) {
+                  onNotify(
+                    err instanceof ApiError
+                      ? err.message
+                      : t.tokens.toasts.toggleFailed,
+                    'danger',
+                  );
+                } finally {
+                  setBusyId(null);
+                }
+              }
+            : undefined
+        }
         onClose={() => setRevealState(null)}
       />
     </div>
