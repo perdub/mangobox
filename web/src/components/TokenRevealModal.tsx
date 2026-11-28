@@ -1,11 +1,19 @@
 import { useState } from 'react';
-import { AlertTriangle, Code2, KeyRound } from 'lucide-react';
+import { AlertTriangle, Code2, Globe, KeyRound } from 'lucide-react';
 import { useI18n } from '../i18n';
 import type { CreatedTokenDto } from '../types';
 import { resolveGatewayBaseUrl } from '../utils/format';
 import { Badge, Button, CopyButton, Modal } from './ui';
 
-type SdkTab = 'aiogram' | 'ptb' | 'grammy';
+type SdkTab =
+  | 'curl'
+  | 'aiogram'
+  | 'ptb'
+  | 'telebot'
+  | 'dotnet'
+  | 'grammy'
+  | 'telegraf'
+  | 'go';
 
 export function TokenRevealModal({
   created,
@@ -27,6 +35,20 @@ export function TokenRevealModal({
   const token = created.plain_token;
 
   const snippets: Record<SdkTab, { label: string; lang: string; code: string }> = {
+    curl: {
+      label: 'cURL',
+      lang: 'bash',
+      code: `# 1. Check bot identity (getMe)
+curl -s "${baseUrl}/bot${token}/getMe" | jq .
+
+# 2. Send message
+curl -s -X POST "${baseUrl}/bot${token}/sendMessage" \\
+  -H "Content-Type: application/json" \\
+  -d '{"chat_id": 123456789, "text": "Hello via MangoBox!"}'
+
+# 3. Download file returned by getFile
+curl -O "${baseUrl}/file/bot${token}/documents/file_0.pdf"`,
+    },
     aiogram: {
       label: 'aiogram 3',
       lang: 'python',
@@ -53,6 +75,31 @@ app = (
     .build()
 )`,
     },
+    telebot: {
+      label: 'pyTelegramBotAPI',
+      lang: 'python',
+      code: `import telebot
+from telebot import apihelper
+
+apihelper.API_URL = "${baseUrl}/bot{0}/{1}"
+apihelper.FILE_URL = "${baseUrl}/file/bot{0}/{1}"
+
+bot = telebot.TeleBot("${token}")`,
+    },
+    dotnet: {
+      label: 'Telegram.Bot (C#)',
+      lang: 'csharp',
+      code: `using Telegram.Bot;
+
+var options = new TelegramBotClientOptions(
+    token: "${token}",
+    baseUrl: "${baseUrl}"
+);
+var bot = new TelegramBotClient(options);
+
+var me = await bot.GetMe();
+Console.WriteLine($"Connected as @{me.Username}");`,
+    },
     grammy: {
       label: 'grammY',
       lang: 'typescript',
@@ -64,6 +111,35 @@ const bot = new Bot("${token}", {
   },
 });`,
     },
+    telegraf: {
+      label: 'Telegraf',
+      lang: 'typescript',
+      code: `import { Telegraf } from "telegraf";
+
+const bot = new Telegraf("${token}", {
+  telegram: {
+    apiRoot: "${baseUrl}",
+  },
+});`,
+    },
+    go: {
+      label: 'Go (tgbotapi)',
+      lang: 'go',
+      code: `package main
+
+import tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
+
+func main() {
+    bot, err := tgbotapi.NewBotAPIWithAPIEndpoint(
+        "${token}",
+        "${baseUrl}/bot%s/%s",
+    )
+    if err != nil {
+        panic(err)
+    }
+    _ = bot
+}`,
+    },
   };
 
   const activeSnippet = snippets[sdk];
@@ -72,7 +148,7 @@ const bot = new Bot("${token}", {
     <Modal
       open={Boolean(created)}
       onClose={onClose}
-      maxWidth="max-w-2xl"
+      maxWidth="max-w-3xl"
       title={
         mode === 'rotate'
           ? t.tokenReveal.rotatedTitle(created.token.name)
@@ -88,44 +164,64 @@ const bot = new Bot("${token}", {
           </div>
         </div>
 
-        <div className="space-y-1.5">
-          <div className="flex items-center justify-between text-xs text-on-surface-variant">
-            <span className="inline-flex items-center gap-1.5 font-medium text-on-surface">
-              <KeyRound className="h-3.5 w-3.5 text-primary" />
-              {t.tokenReveal.virtualToken}
-            </span>
-            <Badge tone="primary">{created.token.update_mode}</Badge>
+        {/* Token + Endpoint quick copy cards */}
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between text-xs text-on-surface-variant">
+              <span className="inline-flex items-center gap-1.5 font-medium text-on-surface">
+                <KeyRound className="h-3.5 w-3.5 text-primary" />
+                {t.tokenReveal.virtualToken}
+              </span>
+              <Badge tone="primary">{created.token.update_mode}</Badge>
+            </div>
+            <div className="flex items-center justify-between gap-2 rounded-xl border border-outline-variant bg-surface-container px-3 py-2.5">
+              <code className="min-w-0 flex-1 truncate font-mono text-xs font-semibold text-primary select-all">
+                {token}
+              </code>
+              <CopyButton value={token} label={t.tokenReveal.copyToken} />
+            </div>
           </div>
-          <div className="flex items-center justify-between gap-2 rounded-xl border border-outline-variant bg-surface-container px-3 py-2.5">
-            <code className="break-all font-mono text-xs font-semibold text-primary select-all">
-              {token}
-            </code>
-            <CopyButton value={token} label={t.tokenReveal.copyToken} />
+
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between text-xs text-on-surface-variant">
+              <span className="inline-flex items-center gap-1.5 font-medium text-on-surface">
+                <Globe className="h-3.5 w-3.5 text-primary" />
+                {t.tokenReveal.gatewayEndpoint}
+              </span>
+            </div>
+            <div className="flex items-center justify-between gap-2 rounded-xl border border-outline-variant bg-surface-container px-3 py-2.5">
+              <code className="min-w-0 flex-1 truncate font-mono text-xs font-semibold text-on-surface select-all">
+                {baseUrl}
+              </code>
+              <CopyButton value={baseUrl} label={t.tokenReveal.copyEndpoint} />
+            </div>
           </div>
         </div>
 
-        <div className="space-y-2">
+        {/* SDK & CLI Snippets */}
+        <div className="space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="inline-flex items-center gap-1.5 text-xs font-medium text-on-surface">
               <Code2 className="h-3.5 w-3.5 text-primary" />
               {t.tokenReveal.sdkQuickstart(baseUrl)}
             </span>
-            <div className="flex items-center gap-1 rounded-full border border-outline-variant bg-surface-container p-0.5">
-              {(Object.keys(snippets) as SdkTab[]).map((k) => (
-                <button
-                  key={k}
-                  type="button"
-                  onClick={() => setSdk(k)}
-                  className={`rounded-full px-3 py-1 text-xs font-medium transition-colors ${
-                    sdk === k
-                      ? 'bg-primary-container text-on-primary-container font-semibold'
-                      : 'text-on-surface-variant hover:text-on-surface'
-                  }`}
-                >
-                  {snippets[k].label}
-                </button>
-              ))}
-            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5 rounded-2xl border border-outline-variant bg-surface-container p-1">
+            {(Object.keys(snippets) as SdkTab[]).map((k) => (
+              <button
+                key={k}
+                type="button"
+                onClick={() => setSdk(k)}
+                className={`rounded-full px-3 py-1 text-xs font-medium transition-colors ${
+                  sdk === k
+                    ? 'bg-primary-container text-on-primary-container font-semibold'
+                    : 'text-on-surface-variant hover:bg-surface-high hover:text-on-surface'
+                }`}
+              >
+                {snippets[k].label}
+              </button>
+            ))}
           </div>
 
           <div className="relative rounded-xl border border-outline-variant bg-code-bg">

@@ -325,6 +325,8 @@ export interface Translations {
     warningBody: string;
     virtualToken: string;
     copyToken: string;
+    gatewayEndpoint: string;
+    copyEndpoint: string;
     sdkQuickstart: (baseUrl: string) => string;
     copySnippet: string;
     doneButton: string;
@@ -839,7 +841,9 @@ const EN: Translations = {
     warningBody: 'Save this token in your service secret store before closing this dialog.',
     virtualToken: 'Virtual Token',
     copyToken: 'Copy Token',
-    sdkQuickstart: (baseUrl) => `SDK Quickstart (${baseUrl})`,
+    gatewayEndpoint: 'Gateway Endpoint (API Root)',
+    copyEndpoint: 'Copy Endpoint',
+    sdkQuickstart: (baseUrl) => `SDK & CLI Quickstart (${baseUrl})`,
     copySnippet: 'Copy Snippet',
     doneButton: "Done, I've Saved the Token",
   },
@@ -1355,7 +1359,9 @@ const RU: Translations = {
     warningBody: 'Сохраните этот токен в хранилище секретов вашего сервиса перед закрытием окна.',
     virtualToken: 'Виртуальный токен',
     copyToken: 'Копировать токен',
-    sdkQuickstart: (baseUrl) => `Быстрый старт SDK (${baseUrl})`,
+    gatewayEndpoint: 'Эндпоинт шлюза (API Root)',
+    copyEndpoint: 'Копировать URL',
+    sdkQuickstart: (baseUrl) => `Быстрый старт SDK и cURL (${baseUrl})`,
     copySnippet: 'Копировать код',
     doneButton: 'Готово, я сохранил токен',
   },
