@@ -1,15 +1,20 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   AlertCircle,
   Edit3,
   Filter,
   KeyRound,
+  LayoutGrid,
+  List,
   Plus,
   RefreshCw,
   RotateCw,
+  Search,
   Shield,
+  ShieldCheck,
   Trash2,
   Webhook,
+  X,
 } from 'lucide-react';
 import { api, ApiError } from '../api';
 import { useI18n } from '../i18n';
@@ -27,6 +32,7 @@ import {
   Badge,
   Button,
   Card,
+  CopyButton,
   EmptyState,
   Field,
   Input,
@@ -158,6 +164,13 @@ export function TokensTab({
   const presets = getTokenPresets(lang);
 
   const [botFilter, setBotFilter] = useState<string>('');
+  const [searchQuery, setSearchQuery] = useState<string>('');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'enabled' | 'disabled' | 'errors'>('all');
+  const [modeFilter, setModeFilter] = useState<string>('');
+  const [securityFilter, setSecurityFilter] = useState<string>('');
+  const [sortBy, setSortBy] = useState<'newest' | 'name' | 'last_used' | 'queue'>('newest');
+  const [viewMode, setViewMode] = useState<'cards' | 'table'>('cards');
+
   const [createOpen, setCreateOpen] = useState(false);
   const [presetKey, setPresetKey] = useState<PresetKey>('main_full');
   const [form, setForm] = useState<TokenFormState>(() =>
@@ -172,10 +185,93 @@ export function TokensTab({
   const [submitting, setSubmitting] = useState(false);
   const [busyId, setBusyId] = useState<number | null>(null);
 
-  const botMap = new Map(bots.map((b) => [b.id, b]));
-  const visibleTokens = botFilter
-    ? tokens.filter((tk) => tk.bot_id === Number(botFilter))
-    : tokens;
+  const botMap = useMemo(() => new Map(bots.map((b) => [b.id, b])), [bots]);
+
+  const counts = useMemo(() => {
+    let enabled = 0;
+    let disabled = 0;
+    let errors = 0;
+    for (const tk of tokens) {
+      if (tk.enabled) enabled += 1;
+      else disabled += 1;
+      if (tk.last_webhook_error) errors += 1;
+    }
+    return { all: tokens.length, enabled, disabled, errors };
+  }, [tokens]);
+
+  const hasActiveFilters =
+    Boolean(botFilter) ||
+    Boolean(searchQuery.trim()) ||
+    statusFilter !== 'all' ||
+    Boolean(modeFilter) ||
+    Boolean(securityFilter);
+
+  const resetAllFilters = () => {
+    setBotFilter('');
+    setSearchQuery('');
+    setStatusFilter('all');
+    setModeFilter('');
+    setSecurityFilter('');
+  };
+
+  const visibleTokens = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    const list = tokens.filter((tk) => {
+      if (botFilter && tk.bot_id !== Number(botFilter)) return false;
+      if (statusFilter === 'enabled' && !tk.enabled) return false;
+      if (statusFilter === 'disabled' && tk.enabled) return false;
+      if (statusFilter === 'errors' && !tk.last_webhook_error) return false;
+      if (modeFilter && tk.update_mode !== modeFilter) return false;
+      if (securityFilter === 'auto_lock' && !tk.auto_block_on_blacklist) return false;
+      if (
+        securityFilter === 'firewall' &&
+        !tk.allowed_ips?.length &&
+        !tk.allowed_asns?.length
+      ) {
+        return false;
+      }
+      if (securityFilter === 'webhook' && !tk.virtual_webhook_url) return false;
+      if (securityFilter === 'polling' && Boolean(tk.virtual_webhook_url)) return false;
+
+      if (q) {
+        const bot = botMap.get(tk.bot_id);
+        const haystack = [
+          `#${tk.id}`,
+          String(tk.id),
+          tk.name,
+          tk.token_prefix,
+          tk.routing_group,
+          tk.virtual_webhook_url,
+          bot?.name ?? '',
+          bot?.username ?? '',
+          ...tk.allow_methods,
+          ...tk.deny_methods,
+          ...(tk.allowed_ips ?? []),
+          ...(tk.allowed_asns ?? []).map((a) => `AS${a}`),
+          ...tk.filter_command_prefixes,
+          ...tk.filter_callback_prefixes,
+        ]
+          .join(' ')
+          .toLowerCase();
+        if (!haystack.includes(q)) return false;
+      }
+      return true;
+    });
+
+    list.sort((a, b) => {
+      if (sortBy === 'name') {
+        return a.name.localeCompare(b.name);
+      }
+      if (sortBy === 'last_used') {
+        return (b.last_used_at ?? '').localeCompare(a.last_used_at ?? '');
+      }
+      if (sortBy === 'queue') {
+        return b.pending_update_count - a.pending_update_count || b.id - a.id;
+      }
+      return b.id - a.id;
+    });
+    return list;
+  }, [tokens, botMap, botFilter, searchQuery, statusFilter, modeFilter, securityFilter, sortBy]);
 
   function openCreate() {
     const defaultBotId = botFilter ? Number(botFilter) : (bots[0]?.id ?? '');
@@ -325,19 +421,94 @@ export function TokensTab({
 
   return (
     <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+      {/* Header Row */}
+      <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h2 className="text-lg font-semibold text-on-surface">{t.tokens.title}</h2>
-          <p className="text-xs text-on-surface-variant">{t.tokens.subtitle}</p>
+          <h1 className="text-2xl font-semibold tracking-tight text-on-surface">
+            {t.tokens.title}
+          </h1>
+          <p className="mt-1 text-sm text-on-surface-variant">{t.tokens.subtitle}</p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="w-52">
+        <Button
+          variant="primary"
+          disabled={bots.length === 0}
+          onClick={openCreate}
+        >
+          <Plus className="h-4 w-4" />
+          <span>{t.tokens.createButton}</span>
+        </Button>
+      </div>
+
+      {/* M3 Search, Faceted Filters, Sort & View Toolbar */}
+      <Card className="p-4 space-y-3.5">
+        <div className="flex flex-col gap-3 lg:flex-row lg:items-center">
+          {/* Search Input */}
+          <div className="relative flex-1 min-w-0">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-on-surface-variant" />
+            <Input
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder={t.tokens.searchPlaceholder}
+              aria-label={t.tokens.searchPlaceholder}
+              className="pl-9 pr-9"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                aria-label={t.tokens.clearSearchAria}
+                className="absolute right-2 top-1/2 -translate-y-1/2 rounded-full p-1 text-on-surface-variant hover:bg-surface-high hover:text-on-surface"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            )}
+          </div>
+
+          {/* Segmented Status Chips */}
+          <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Token status">
+            {(
+              [
+                { id: 'all', label: t.tokens.statusAll, count: counts.all },
+                { id: 'enabled', label: t.tokens.statusEnabled, count: counts.enabled },
+                { id: 'disabled', label: t.tokens.statusDisabled, count: counts.disabled },
+                { id: 'errors', label: t.tokens.statusErrors, count: counts.errors },
+              ] as const
+            ).map((chip) => {
+              const active = statusFilter === chip.id;
+              return (
+                <button
+                  key={chip.id}
+                  type="button"
+                  onClick={() => setStatusFilter(chip.id)}
+                  aria-pressed={active}
+                  className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition ${
+                    active
+                      ? 'border-primary bg-primary-container text-on-primary-container font-semibold'
+                      : 'border-outline-variant bg-surface-container text-on-surface-variant hover:bg-surface-high hover:text-on-surface'
+                  }`}
+                >
+                  <span>{chip.label}</span>
+                  <span
+                    className={`rounded-full px-1.5 py-0.2 text-[10px] font-mono tabular-nums ${
+                      active ? 'bg-surface-low/80 text-on-primary-container' : 'bg-surface-low text-on-surface-variant'
+                    }`}
+                  >
+                    {chip.count}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Facet Dropdowns, Sort, Showing Count & View Toggle */}
+        <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-outline-variant/50 pt-3">
+          <div className="grid flex-1 grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
             <Select
               aria-label={t.tokens.filterByBotAria}
               value={botFilter}
               onChange={(e) => setBotFilter(e.target.value)}
-              className="py-1.5 text-xs"
             >
               <option value="">{t.tokens.allBots(tokens.length)}</option>
               {bots.map((b) => (
@@ -346,19 +517,89 @@ export function TokensTab({
                 </option>
               ))}
             </Select>
+
+            <Select
+              aria-label={t.tokens.form.updateMode}
+              value={modeFilter}
+              onChange={(e) => setModeFilter(e.target.value)}
+            >
+              <option value="">{t.tokens.allModes}</option>
+              <option value="fanout">fanout</option>
+              <option value="sticky_chat">sticky_chat</option>
+              <option value="round_robin">round_robin</option>
+              <option value="none">none</option>
+            </Select>
+
+            <Select
+              aria-label={t.tokens.allSecurity}
+              value={securityFilter}
+              onChange={(e) => setSecurityFilter(e.target.value)}
+            >
+              <option value="">{t.tokens.allSecurity}</option>
+              <option value="auto_lock">{t.tokens.secAutoLock}</option>
+              <option value="firewall">{t.tokens.secFirewall}</option>
+              <option value="webhook">{t.tokens.secWebhook}</option>
+              <option value="polling">{t.tokens.secPolling}</option>
+            </Select>
+
+            <Select
+              aria-label="Sort tokens"
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value as typeof sortBy)}
+            >
+              <option value="newest">{t.tokens.sortNewest}</option>
+              <option value="name">{t.tokens.sortName}</option>
+              <option value="last_used">{t.tokens.sortLastUsed}</option>
+              <option value="queue">{t.tokens.sortQueue}</option>
+            </Select>
           </div>
 
-          <Button
-            variant="primary"
-            size="sm"
-            disabled={bots.length === 0}
-            onClick={openCreate}
-          >
-            <Plus className="h-4 w-4" />
-            {t.tokens.createButton}
-          </Button>
+          <div className="flex items-center gap-2 shrink-0">
+            <span className="text-xs font-medium text-on-surface-variant tabular-nums">
+              {t.tokens.showingCount(visibleTokens.length, tokens.length)}
+            </span>
+            {hasActiveFilters && (
+              <Button size="sm" variant="ghost" onClick={resetAllFilters}>
+                {t.tokens.resetFilters}
+              </Button>
+            )}
+            <div
+              className="inline-flex rounded-full border border-outline-variant bg-surface-container p-0.5"
+              role="group"
+              aria-label="View mode"
+            >
+              <button
+                type="button"
+                onClick={() => setViewMode('cards')}
+                aria-pressed={viewMode === 'cards'}
+                title={t.tokens.viewCards}
+                className={`inline-flex min-h-[32px] items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium transition ${
+                  viewMode === 'cards'
+                    ? 'bg-primary-container text-on-primary-container font-semibold'
+                    : 'text-on-surface-variant hover:text-on-surface'
+                }`}
+              >
+                <LayoutGrid className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">{t.tokens.viewCards}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('table')}
+                aria-pressed={viewMode === 'table'}
+                title={t.tokens.viewTable}
+                className={`inline-flex min-h-[32px] items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium transition ${
+                  viewMode === 'table'
+                    ? 'bg-primary-container text-on-primary-container font-semibold'
+                    : 'text-on-surface-variant hover:text-on-surface'
+                }`}
+              >
+                <List className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">{t.tokens.viewTable}</span>
+              </button>
+            </div>
+          </div>
         </div>
-      </div>
+      </Card>
 
       {bots.length === 0 ? (
         <EmptyState
@@ -366,7 +607,7 @@ export function TokensTab({
           title={t.tokens.noBotsTitle}
           description={t.tokens.noBotsDesc}
         />
-      ) : visibleTokens.length === 0 ? (
+      ) : tokens.length === 0 ? (
         <EmptyState
           icon={<KeyRound className="h-6 w-6 text-primary" />}
           title={t.tokens.emptyTitle}
@@ -378,6 +619,118 @@ export function TokensTab({
             </Button>
           }
         />
+      ) : visibleTokens.length === 0 ? (
+        <EmptyState
+          icon={<Search className="h-6 w-6 text-primary" />}
+          title={t.tokens.noMatchesTitle}
+          description={t.tokens.noMatchesDesc}
+          action={
+            <Button variant="secondary" size="sm" onClick={resetAllFilters}>
+              {t.tokens.resetFilters}
+            </Button>
+          }
+        />
+      ) : viewMode === 'table' ? (
+        <Card className="overflow-hidden">
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[880px] border-collapse text-left text-xs">
+              <thead>
+                <tr className="border-b border-outline-variant/70 bg-surface-container text-[11px] font-semibold uppercase tracking-wider text-on-surface-variant">
+                  <th className="px-4 py-3">{t.tokens.colToken}</th>
+                  <th className="px-4 py-3">{t.tokens.colPolicy}</th>
+                  <th className="px-4 py-3">{t.tokens.colRouting}</th>
+                  <th className="px-4 py-3">{t.tokens.colActivity}</th>
+                  <th className="px-4 py-3 text-right">{t.tokens.colActions}</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-outline-variant/40">
+                {visibleTokens.map((tk) => {
+                  const bot = botMap.get(tk.bot_id);
+                  const busy = busyId === tk.id;
+                  return (
+                    <tr key={tk.id} className="hover:bg-surface-container/60">
+                      <td className="px-4 py-3 align-top">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-mono text-[11px] text-on-surface-variant">#{tk.id}</span>
+                          <span className="font-semibold text-on-surface">{tk.name}</span>
+                          <Badge tone={tk.enabled ? 'success' : 'danger'}>
+                            {tk.enabled ? t.common.enabled : t.common.disabled}
+                          </Badge>
+                        </div>
+                        <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px]">
+                          <code className="rounded bg-surface-container px-1.5 py-0.5 font-mono text-on-surface">
+                            {tk.token_prefix}
+                          </code>
+                          {bot && <span className="text-primary font-medium">{bot.name}</span>}
+                        </div>
+                      </td>
+                      <td className="px-4 py-3 align-top space-y-1">
+                        <div className="font-mono text-[11px] text-on-surface">
+                          <span className="text-on-success-container">
+                            {tk.allow_methods.join(', ') || t.common.none}
+                          </span>
+                          {tk.deny_methods.length > 0 && (
+                            <span className="ml-2 text-on-error-container">
+                              -{tk.deny_methods.join(', ')}
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-on-surface-variant">
+                          <span className="tabular-nums">
+                            {t.tokens.rateStats(tk.rate_limit_rps, tk.rate_limit_burst)}
+                          </span>
+                          {tk.auto_block_on_blacklist && <Badge tone="primary">Auto-Lock</Badge>}
+                          {(tk.allowed_ips?.length > 0 || tk.allowed_asns?.length > 0) && (
+                            <Badge tone="warning">
+                              {tk.allowed_ips?.length ?? 0} IP / {tk.allowed_asns?.length ?? 0} ASN
+                            </Badge>
+                          )}
+                        </div>
+                      </td>
+                      <td className="px-4 py-3 align-top space-y-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Badge tone={updateModeTone(tk.update_mode)}>{tk.update_mode}</Badge>
+                          {tk.routing_group && <Badge tone="neutral">{tk.routing_group}</Badge>}
+                        </div>
+                        <div className="max-w-[240px] truncate font-mono text-[11px] text-on-surface-variant">
+                          {tk.virtual_webhook_url || (tk.allow_updates ? 'getUpdates polling' : t.tokens.updatesDisabled)}
+                        </div>
+                        {tk.last_webhook_error && (
+                          <div className="max-w-[240px] truncate text-[11px] text-on-error-container">
+                            {tk.last_webhook_error}
+                          </div>
+                        )}
+                      </td>
+                      <td className="px-4 py-3 align-top font-mono text-[11px] text-on-surface-variant tabular-nums">
+                        <div>
+                          {t.tokens.queuePrefix}{' '}
+                          <strong className="text-on-surface">{tk.pending_update_count}</strong>
+                        </div>
+                        <div className="mt-1">{formatTimestamp(tk.last_used_at, lang)}</div>
+                      </td>
+                      <td className="px-4 py-3 align-top text-right">
+                        <div className="inline-flex flex-wrap justify-end gap-1.5">
+                          <Button size="sm" disabled={busy} onClick={() => handleToggle(tk)}>
+                            {tk.enabled ? t.common.disable : t.common.enable}
+                          </Button>
+                          <Button size="sm" disabled={busy} onClick={() => openEdit(tk)} aria-label={t.common.edit}>
+                            <Edit3 className="h-3.5 w-3.5" />
+                          </Button>
+                          <Button size="sm" disabled={busy} onClick={() => handleRotate(tk)} title={t.tokens.rotateTitle} aria-label={t.tokens.rotate}>
+                            <RotateCw className="h-3.5 w-3.5 text-on-warning-container" />
+                          </Button>
+                          <Button size="sm" variant="danger" disabled={busy} onClick={() => setDeleteTarget(tk)} aria-label="Delete">
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </Button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </Card>
       ) : (
         <div className="grid grid-cols-1 gap-4">
           {visibleTokens.map((tk) => {
@@ -389,216 +742,233 @@ export function TokensTab({
               tk.filter_user_ids.length > 0 ||
               tk.filter_command_prefixes.length > 0 ||
               tk.filter_callback_prefixes.length > 0;
+            const hasFirewall =
+              (tk.allowed_ips?.length ?? 0) > 0 || (tk.allowed_asns?.length ?? 0) > 0;
 
             return (
-              <Card key={tk.id} className="p-4">
-                <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
-                  <div className="space-y-3 min-w-0 flex-1">
-                    {/* Header Row */}
+              <Card key={tk.id} className="p-5">
+                {/* Card Header & Quick Action Bar */}
+                <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between border-b border-outline-variant/50 pb-4">
+                  <div className="space-y-1.5 min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="font-mono text-xs text-on-surface-variant">#{tk.id}</span>
-                      <h3 className="text-sm font-semibold text-on-surface">{tk.name}</h3>
-                      <code className="rounded border border-outline-variant/70 bg-surface-container px-1.5 py-0.5 font-mono text-[11px] text-on-surface">
-                        {tk.token_prefix}…
-                      </code>
+                      <h3 className="text-base font-semibold text-on-surface">{tk.name}</h3>
                       <Badge tone={tk.enabled ? 'success' : 'danger'}>
                         {tk.enabled ? t.common.enabled : t.common.disabled}
                       </Badge>
                       <Badge tone={updateModeTone(tk.update_mode)}>{tk.update_mode}</Badge>
-                      {tk.auto_block_on_blacklist && (
-                        <Badge tone="primary">Auto-Lock</Badge>
-                      )}
-                      {(tk.allowed_ips?.length > 0 || tk.allowed_asns?.length > 0) && (
-                        <Badge tone="warning">
-                          {tk.allowed_ips?.length > 0 ? `${tk.allowed_ips.length} IP` : ''}
-                          {tk.allowed_ips?.length > 0 && tk.allowed_asns?.length > 0 ? ' / ' : ''}
-                          {tk.allowed_asns?.length > 0 ? `${tk.allowed_asns.length} ASN` : ''}
-                        </Badge>
-                      )}
                       {tk.routing_group && (
                         <Badge tone="neutral">
                           {t.tokens.groupPrefix} {tk.routing_group}
                         </Badge>
                       )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-on-surface-variant">
+                      <code className="rounded-md border border-outline-variant/70 bg-surface-container px-2 py-0.5 font-mono text-[11px] text-on-surface">
+                        {tk.token_prefix}
+                      </code>
+                      <CopyButton value={tk.token_prefix} size="sm" />
                       {bot && (
-                        <span className="text-xs text-on-surface-variant">
+                        <span>
                           {t.tokens.botPrefix}{' '}
-                          <span className="font-medium text-primary">{bot.name}</span>
+                          <span className="font-semibold text-primary">{bot.name}</span>
+                          {bot.username ? ` (@${bot.username})` : ''}
                         </span>
                       )}
                     </div>
+                  </div>
 
-                    {/* Policy & Routing Grid */}
-                    <div className="grid grid-cols-1 gap-2.5 md:grid-cols-3 text-xs">
-                      {/* RBAC */}
-                      <div className="rounded-lg border border-outline-variant/70 bg-surface-container p-2.5 space-y-1">
-                        <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-on-surface-variant">
-                          <Shield className="h-3 w-3 text-on-success-container" />
-                          {t.tokens.rbacTitle}
-                        </div>
-                        <div className="text-on-surface">
-                          {t.tokens.allowLabel}{' '}
-                          <code className="font-mono text-[11px] text-on-success-container">
-                            {tk.allow_methods.length ? tk.allow_methods.join(', ') : t.common.none}
-                          </code>
-                        </div>
-                        {tk.deny_methods.length > 0 && (
-                          <div className="text-on-surface">
-                            {t.tokens.denyLabel}{' '}
-                            <code className="font-mono text-[11px] text-on-error-container">
-                              {tk.deny_methods.join(', ')}
-                            </code>
-                          </div>
-                        )}
-                        {tk.allowed_chat_ids.length > 0 && (
-                          <div className="text-on-surface">
-                            {t.tokens.chatsLabel}{' '}
-                            <code className="font-mono text-[11px] text-on-surface">
-                              {tk.allowed_chat_ids.join(', ')}
-                            </code>
-                          </div>
-                        )}
-                        <div className="flex flex-wrap items-center gap-2 pt-0.5 text-[11px] text-on-surface-variant tabular-nums">
-                          <span>{t.tokens.rateStats(tk.rate_limit_rps, tk.rate_limit_burst)}</span>
-                          <span>•</span>
-                          <span>
-                            {t.tokens.filesLabel}{' '}
-                            <strong
-                              className={
-                                tk.allow_file_download ? 'text-on-success-container' : 'text-on-surface-variant'
-                              }
-                            >
-                              {tk.allow_file_download ? t.common.yes : t.common.no}
-                            </strong>
-                          </span>
-                        </div>
-                      </div>
+                  <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                    <Button size="sm" disabled={busy} onClick={() => handleToggle(tk)}>
+                      {tk.enabled ? t.common.disable : t.common.enable}
+                    </Button>
+                    <Button size="sm" disabled={busy} onClick={() => openEdit(tk)}>
+                      <Edit3 className="h-3.5 w-3.5" />
+                      <span>{t.common.edit}</span>
+                    </Button>
+                    <Button
+                      size="sm"
+                      disabled={busy}
+                      onClick={() => handleRotate(tk)}
+                      title={t.tokens.rotateTitle}
+                    >
+                      <RotateCw className="h-3.5 w-3.5 text-on-warning-container" />
+                      <span>{t.tokens.rotate}</span>
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="danger"
+                      disabled={busy}
+                      onClick={() => setDeleteTarget(tk)}
+                      aria-label={t.tokens.deleteSubmit}
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </Button>
+                  </div>
+                </div>
 
-                      {/* Update Filters */}
-                      <div className="rounded-lg border border-outline-variant/70 bg-surface-container p-2.5 space-y-1">
-                        <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-on-surface-variant">
-                          <Filter className="h-3 w-3 text-on-warning-container" />
-                          {t.tokens.filtersTitle}
-                        </div>
-                        {!tk.allow_updates ? (
-                          <div className="text-on-surface-variant">{t.tokens.updatesDisabled}</div>
-                        ) : !hasFilters ? (
-                          <div className="text-on-surface-variant">{t.tokens.allUpdatesAndChats}</div>
-                        ) : (
-                          <div className="space-y-0.5 text-[11px] text-on-surface font-mono">
-                            {tk.filter_update_types.length > 0 && (
-                              <div>
-                                {t.tokens.filterTypesPrefix} {tk.filter_update_types.join(', ')}
-                              </div>
-                            )}
-                            {tk.filter_chat_ids.length > 0 && (
-                              <div>
-                                {t.tokens.filterChatsPrefix} {tk.filter_chat_ids.join(', ')}
-                              </div>
-                            )}
-                            {tk.filter_user_ids.length > 0 && (
-                              <div>
-                                {t.tokens.filterUsersPrefix} {tk.filter_user_ids.join(', ')}
-                              </div>
-                            )}
-                            {tk.filter_command_prefixes.length > 0 && (
-                              <div>
-                                {t.tokens.filterCmdsPrefix}{' '}
-                                {tk.filter_command_prefixes.join(', ')}
-                              </div>
-                            )}
-                            {tk.filter_callback_prefixes.length > 0 && (
-                              <div>
-                                {t.tokens.filterCbPrefix}{' '}
-                                {tk.filter_callback_prefixes.join(', ')}
-                              </div>
-                            )}
-                          </div>
-                        )}
-                      </div>
+                {/* Metadata Telemetry Strip */}
+                <div className="mt-3.5 flex flex-wrap items-center gap-2 text-xs">
+                  <span className="rounded-lg bg-surface-container px-2.5 py-1 font-mono text-[11px] text-on-surface tabular-nums">
+                    {t.tokens.rateStats(tk.rate_limit_rps, tk.rate_limit_burst)}
+                  </span>
+                  <span className="rounded-lg bg-surface-container px-2.5 py-1 text-[11px] text-on-surface-variant">
+                    {t.tokens.filesLabel}{' '}
+                    <strong className={tk.allow_file_download ? 'text-on-success-container' : 'text-on-surface'}>
+                      {tk.allow_file_download ? t.common.yes : t.common.no}
+                    </strong>
+                  </span>
+                  {tk.auto_block_on_blacklist && (
+                    <Badge tone="primary">
+                      <ShieldCheck className="h-3 w-3" />
+                      <span>{t.tokens.secAutoLock}</span>
+                    </Badge>
+                  )}
+                  {hasFirewall && (
+                    <Badge tone="warning">
+                      {tk.allowed_ips?.length > 0 ? `${tk.allowed_ips.length} IP` : ''}
+                      {tk.allowed_ips?.length > 0 && tk.allowed_asns?.length > 0 ? ' / ' : ''}
+                      {tk.allowed_asns?.length > 0 ? `${tk.allowed_asns.length} ASN` : ''}
+                    </Badge>
+                  )}
+                  <Badge tone={tk.pending_update_count > 0 ? 'warning' : 'neutral'}>
+                    {t.tokens.queuePrefix} {tk.pending_update_count}
+                  </Badge>
+                  <span className="ml-auto text-[11px] text-on-surface-variant">
+                    {t.tokens.lastUsed} {formatTimestamp(tk.last_used_at, lang)}
+                  </span>
+                </div>
 
-                      {/* Virtual Webhook / Queue */}
-                      <div className="rounded-lg border border-outline-variant/70 bg-surface-container p-2.5 space-y-1">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-on-surface-variant">
-                            <Webhook className="h-3 w-3 text-primary" />
-                            {t.tokens.deliveryTitle}
-                          </span>
-                          <Badge tone={tk.pending_update_count > 0 ? 'warning' : 'neutral'}>
-                            {t.tokens.queuePrefix} {tk.pending_update_count}
-                          </Badge>
-                        </div>
-                        {tk.virtual_webhook_url ? (
-                          <div className="space-y-0.5">
-                            <div className="truncate font-mono text-[11px] text-primary">
-                              {tk.virtual_webhook_url}
-                            </div>
-                            <div className="text-[11px] text-on-surface-variant">
-                              {t.tokens.secretLabel}{' '}
-                              {tk.virtual_webhook_has_secret
-                                ? t.tokens.secretConfigured
-                                : t.common.none}
-                            </div>
-                          </div>
-                        ) : (
-                          <div className="text-[11px] text-on-surface-variant">
-                            {t.tokens.pollingModeBefore}{' '}
-                            <code className="font-mono">getUpdates</code>{' '}
-                            {t.tokens.pollingModeAfter}
-                          </div>
-                        )}
-                        <div className="text-[11px] text-on-surface-variant">
-                          {t.tokens.lastUsed} {formatTimestamp(tk.last_used_at, lang)}
-                        </div>
-                      </div>
+                {/* Two-Column Tonal Rules Details */}
+                <div className="mt-3.5 grid grid-cols-1 gap-3 md:grid-cols-2 text-xs">
+                  <div className="rounded-xl bg-surface-container/70 p-3 space-y-1.5">
+                    <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-on-surface-variant">
+                      <Shield className="h-3.5 w-3.5 text-on-success-container" />
+                      <span>{t.tokens.rbacTitle}</span>
                     </div>
-
-                    {tk.last_webhook_error && (
-                      <div className="flex items-start gap-2 rounded-lg border border-on-error-container/25 bg-error-container px-3 py-2 text-xs text-on-error-container">
-                        <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                        <div className="min-w-0">
-                          <span className="font-semibold">{t.tokens.webhookError}</span>{' '}
-                          {tk.last_webhook_error_at && (
-                            <span className="text-[11px] opacity-80">
-                              ({formatTimestamp(tk.last_webhook_error_at, lang)})
-                            </span>
-                          )}
-                          : <span className="font-mono break-all">{tk.last_webhook_error}</span>
-                        </div>
+                    <div className="text-on-surface">
+                      <span className="text-on-surface-variant">{t.tokens.allowLabel} </span>
+                      <code className="font-mono text-[11px] text-on-success-container">
+                        {tk.allow_methods.length ? tk.allow_methods.join(', ') : t.common.none}
+                      </code>
+                    </div>
+                    {tk.deny_methods.length > 0 && (
+                      <div className="text-on-surface">
+                        <span className="text-on-surface-variant">{t.tokens.denyLabel} </span>
+                        <code className="font-mono text-[11px] text-on-error-container">
+                          {tk.deny_methods.join(', ')}
+                        </code>
+                      </div>
+                    )}
+                    {tk.allowed_chat_ids.length > 0 && (
+                      <div className="text-on-surface">
+                        <span className="text-on-surface-variant">{t.tokens.chatsLabel} </span>
+                        <code className="font-mono text-[11px]">
+                          {tk.allowed_chat_ids.join(', ')}
+                        </code>
+                      </div>
+                    )}
+                    {tk.allowed_ips?.length > 0 && (
+                      <div className="text-on-surface">
+                        <span className="text-on-surface-variant">IP/CIDR: </span>
+                        <code className="font-mono text-[11px]">{tk.allowed_ips.join(', ')}</code>
+                      </div>
+                    )}
+                    {tk.allowed_asns?.length > 0 && (
+                      <div className="text-on-surface">
+                        <span className="text-on-surface-variant">ASN: </span>
+                        <code className="font-mono text-[11px]">
+                          {tk.allowed_asns.map((a) => `AS${a}`).join(', ')}
+                        </code>
                       </div>
                     )}
                   </div>
 
-                  {/* Actions */}
-                  <div className="flex flex-wrap items-center gap-2 lg:flex-col lg:items-end">
-                    <div className="flex flex-wrap gap-2">
-                      <Button size="sm" disabled={busy} onClick={() => handleToggle(tk)}>
-                        {tk.enabled ? t.common.disable : t.common.enable}
-                      </Button>
-                      <Button size="sm" disabled={busy} onClick={() => openEdit(tk)}>
-                        <Edit3 className="h-3.5 w-3.5" />
-                        {t.common.edit}
-                      </Button>
-                      <Button
-                        size="sm"
-                        disabled={busy}
-                        onClick={() => handleRotate(tk)}
-                        title={t.tokens.rotateTitle}
-                      >
-                        <RotateCw className="h-3.5 w-3.5 text-on-warning-container" />
-                        {t.tokens.rotate}
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="danger"
-                        disabled={busy}
-                        onClick={() => setDeleteTarget(tk)}
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </Button>
+                  <div className="rounded-xl bg-surface-container/70 p-3 space-y-1.5">
+                    <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-on-surface-variant">
+                      <Webhook className="h-3.5 w-3.5 text-primary" />
+                      <span>{t.tokens.deliveryTitle}</span>
                     </div>
+                    {tk.virtual_webhook_url ? (
+                      <div className="space-y-0.5">
+                        <div className="truncate font-mono text-[11px] text-primary">
+                          {tk.virtual_webhook_url}
+                        </div>
+                        <div className="text-[11px] text-on-surface-variant">
+                          {t.tokens.secretLabel}{' '}
+                          {tk.virtual_webhook_has_secret
+                            ? t.tokens.secretConfigured
+                            : t.common.none}
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="text-[11px] text-on-surface-variant">
+                        {tk.allow_updates ? (
+                          <>
+                            {t.tokens.pollingModeBefore}{' '}
+                            <code className="font-mono">getUpdates</code>{' '}
+                            {t.tokens.pollingModeAfter}
+                          </>
+                        ) : (
+                          t.tokens.updatesDisabled
+                        )}
+                      </div>
+                    )}
+
+                    {tk.allow_updates && (
+                      !hasFilters ? (
+                        <div className="text-[11px] text-on-surface-variant">
+                          <Filter className="mr-1 inline h-3 w-3" />
+                          {t.tokens.allUpdatesAndChats}
+                        </div>
+                      ) : (
+                        <div className="space-y-0.5 font-mono text-[11px] text-on-surface">
+                          {tk.filter_update_types.length > 0 && (
+                            <div>
+                              {t.tokens.filterTypesPrefix} {tk.filter_update_types.join(', ')}
+                            </div>
+                          )}
+                          {tk.filter_chat_ids.length > 0 && (
+                            <div>
+                              {t.tokens.filterChatsPrefix} {tk.filter_chat_ids.join(', ')}
+                            </div>
+                          )}
+                          {tk.filter_user_ids.length > 0 && (
+                            <div>
+                              {t.tokens.filterUsersPrefix} {tk.filter_user_ids.join(', ')}
+                            </div>
+                          )}
+                          {tk.filter_command_prefixes.length > 0 && (
+                            <div>
+                              {t.tokens.filterCmdsPrefix} {tk.filter_command_prefixes.join(', ')}
+                            </div>
+                          )}
+                          {tk.filter_callback_prefixes.length > 0 && (
+                            <div>
+                              {t.tokens.filterCbPrefix} {tk.filter_callback_prefixes.join(', ')}
+                            </div>
+                          )}
+                        </div>
+                      )
+                    )}
                   </div>
                 </div>
+
+                {tk.last_webhook_error && (
+                  <div className="mt-3 flex items-start gap-2 rounded-xl border border-on-error-container/25 bg-error-container px-3.5 py-2.5 text-xs text-on-error-container">
+                    <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                    <div className="min-w-0">
+                      <span className="font-semibold">{t.tokens.webhookError}</span>{' '}
+                      {tk.last_webhook_error_at && (
+                        <span className="text-[11px] opacity-80">
+                          ({formatTimestamp(tk.last_webhook_error_at, lang)})
+                        </span>
+                      )}
+                      : <span className="font-mono break-all">{tk.last_webhook_error}</span>
+                    </div>
+                  </div>
+                )}
               </Card>
             );
           })}

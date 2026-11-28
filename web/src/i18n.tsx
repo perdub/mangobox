@@ -185,6 +185,33 @@ export interface Translations {
     subtitle: string;
     filterByBotAria: string;
     allBots: (count: number) => string;
+    searchPlaceholder: string;
+    clearSearchAria: string;
+    statusAll: string;
+    statusEnabled: string;
+    statusDisabled: string;
+    statusErrors: string;
+    allModes: string;
+    allSecurity: string;
+    secAutoLock: string;
+    secFirewall: string;
+    secWebhook: string;
+    secPolling: string;
+    sortNewest: string;
+    sortName: string;
+    sortLastUsed: string;
+    sortQueue: string;
+    viewCards: string;
+    viewTable: string;
+    showingCount: (shown: number, total: number) => string;
+    resetFilters: string;
+    noMatchesTitle: string;
+    noMatchesDesc: string;
+    colToken: string;
+    colPolicy: string;
+    colRouting: string;
+    colActivity: string;
+    colActions: string;
     createButton: string;
     noBotsTitle: string;
     noBotsDesc: string;
@@ -664,9 +691,36 @@ const EN: Translations = {
   },
   tokens: {
     title: 'Virtual Tokens & Routing',
-    subtitle: 'Per-service RBAC, rate limits, update routing modes, and virtual webhook status',
+    subtitle: 'Per-service RBAC, rate limits, IP/ASN firewall, update routing, and virtual webhook status',
     filterByBotAria: 'Filter tokens by bot',
     allBots: (count) => `All Bots (${count})`,
+    searchPlaceholder: 'Search by name, prefix, bot, group, method, webhook URL, IP or ASN...',
+    clearSearchAria: 'Clear search',
+    statusAll: 'All',
+    statusEnabled: 'Active',
+    statusDisabled: 'Disabled',
+    statusErrors: 'Errors',
+    allModes: 'All modes',
+    allSecurity: 'All rules',
+    secAutoLock: 'Auto-Lock ON',
+    secFirewall: 'IP / ASN Firewall',
+    secWebhook: 'Webhook active',
+    secPolling: 'Polling mode',
+    sortNewest: 'Sort: Newest',
+    sortName: 'Sort: Name (A-Z)',
+    sortLastUsed: 'Sort: Last used',
+    sortQueue: 'Sort: Queue depth',
+    viewCards: 'Cards',
+    viewTable: 'Table',
+    showingCount: (shown, total) => `${shown} of ${total} tokens`,
+    resetFilters: 'Reset filters',
+    noMatchesTitle: 'No tokens match your search',
+    noMatchesDesc: 'Try adjusting your query or clearing active status/bot/routing filters.',
+    colToken: 'Token / Bot',
+    colPolicy: 'Policy & Firewall',
+    colRouting: 'Routing & Delivery',
+    colActivity: 'Queue / Last Used',
+    colActions: 'Actions',
     createButton: 'Create Virtual Token',
     noBotsTitle: 'Add a Bot first',
     noBotsDesc:
@@ -1153,9 +1207,36 @@ const RU: Translations = {
   tokens: {
     title: 'Виртуальные токены и роутинг',
     subtitle:
-      'Политики RBAC для сервисов, лимиты запросов, режимы маршрутизации апдейтов и статус вебхуков',
+      'Политики RBAC, лимиты, IP/ASN-файрвол, маршрутизация апдейтов и статус вебхуков',
     filterByBotAria: 'Фильтр токенов по боту',
     allBots: (count) => `Все боты (${count})`,
+    searchPlaceholder: 'Поиск по имени, префиксу, боту, группе, методу, webhook URL, IP или ASN...',
+    clearSearchAria: 'Очистить поиск',
+    statusAll: 'Все',
+    statusEnabled: 'Активные',
+    statusDisabled: 'Отключённые',
+    statusErrors: 'С ошибками',
+    allModes: 'Все режимы',
+    allSecurity: 'Все фильтры',
+    secAutoLock: 'Auto-Lock ВКЛ',
+    secFirewall: 'IP / ASN защита',
+    secWebhook: 'Вебхук',
+    secPolling: 'Polling',
+    sortNewest: 'Сорт: Новые',
+    sortName: 'Сорт: Имя (А-Я)',
+    sortLastUsed: 'Сорт: Последнее исп.',
+    sortQueue: 'Сорт: Очередь',
+    viewCards: 'Карточки',
+    viewTable: 'Таблица',
+    showingCount: (shown, total) => `Показано ${shown} из ${total}`,
+    resetFilters: 'Сбросить фильтры',
+    noMatchesTitle: 'Токены не найдены',
+    noMatchesDesc: 'Попробуйте изменить поисковый запрос или сбросить активные фильтры.',
+    colToken: 'Токен / Бот',
+    colPolicy: 'Политики и защита',
+    colRouting: 'Роутинг и доставка',
+    colActivity: 'Очередь / Активность',
+    colActions: 'Действия',
     createButton: 'Создать виртуальный токен',
     noBotsTitle: 'Сначала добавьте бота',
     noBotsDesc:
