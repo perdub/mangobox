@@ -882,6 +882,8 @@ async fn test_security_path_traversal_symlink_escape_redaction_and_acls() {
         .await
         .expect("GET file denied");
     assert_eq!(dl_denied.status(), StatusCode::FORBIDDEN);
+    let dl_denied_text = dl_denied.text().await.unwrap();
+    assert!(!dl_denied_text.to_lowercase().contains("virtual"));
 
     // 4. Hard-deny (logOut, close) even with allow_methods = ["*"]
     for forbidden_method in ["logOut", "close", "LOGOUT", "Close"] {
@@ -892,6 +894,9 @@ async fn test_security_path_traversal_symlink_escape_redaction_and_acls() {
             .await
             .expect("hard deny call");
         assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+        let text = resp.text().await.unwrap();
+        assert!(!text.to_lowercase().contains("virtual"));
+        assert!(!text.to_lowercase().contains("gateway"));
     }
 
     // 5. deny_methods, allow_methods glob, and allowed_chat_ids enforcement
@@ -943,6 +948,8 @@ async fn test_security_path_traversal_symlink_escape_redaction_and_acls() {
         .await
         .expect("sendDice");
     assert_eq!(denied_dice.status(), StatusCode::FORBIDDEN);
+    let denied_dice_body: Value = denied_dice.json().await.unwrap();
+    assert_eq!(denied_dice_body["description"], "Forbidden");
 
     // Denied because not in allow_methods glob
     let denied_del = h
@@ -963,6 +970,8 @@ async fn test_security_path_traversal_symlink_escape_redaction_and_acls() {
         .await
         .expect("bad chat");
     assert_eq!(bad_chat.status(), StatusCode::FORBIDDEN);
+    let bad_chat_body: Value = bad_chat.json().await.unwrap();
+    assert_eq!(bad_chat_body["description"], "Forbidden");
 
     let missing_chat = h
         .client
@@ -1776,7 +1785,7 @@ async fn test_admin_api_auth_csrf_cloud_logout_tokens_audit_maintenance_metrics_
         .unwrap();
     assert_eq!(new_call.status(), StatusCode::OK);
 
-    // Disable token -> 403
+    // Disable token -> 401 official Telegram invalid token error (never leaks virtual token)
     let disable_resp = h
         .client
         .patch(h.url(&format!("/admin/api/tokens/{token_id}")))
@@ -1793,7 +1802,14 @@ async fn test_admin_api_auth_csrf_cloud_logout_tokens_audit_maintenance_metrics_
         .send()
         .await
         .unwrap();
-    assert_eq!(disabled_call.status(), StatusCode::FORBIDDEN);
+    assert_eq!(disabled_call.status(), StatusCode::UNAUTHORIZED);
+    let disabled_body: Value = disabled_call.json().await.unwrap();
+    assert_eq!(disabled_body["ok"], false);
+    assert_eq!(disabled_body["error_code"], 401);
+    assert_eq!(
+        disabled_body["description"],
+        "Unauthorized: invalid token specified"
+    );
 
     // 5. Query /admin/api/audit (wait briefly for async audit worker)
     let mut audit_rows = Vec::new();
@@ -2274,7 +2290,7 @@ async fn test_security_blacklist_auto_lockdown_ip_asn_hosts_and_pdf_report() {
     assert_eq!(fw_json["token"]["comment"], "Cloudflare worker key");
     let fw_plain = fw_json["plain_token"].as_str().unwrap().to_string();
 
-    // Disallowed IP via Cloudflare header -> 403
+    // Disallowed IP via Cloudflare header -> stealth 401 invalid token response
     let bad_ip_resp = h
         .client
         .get(h.url(&format!("/bot{fw_plain}/getMe")))
@@ -2283,9 +2299,13 @@ async fn test_security_blacklist_auto_lockdown_ip_asn_hosts_and_pdf_report() {
         .send()
         .await
         .unwrap();
-    assert_eq!(bad_ip_resp.status(), StatusCode::FORBIDDEN);
+    assert_eq!(bad_ip_resp.status(), StatusCode::UNAUTHORIZED);
+    let bad_ip_body = bad_ip_resp.text().await.unwrap();
+    assert!(bad_ip_body.contains("Unauthorized: invalid token specified"));
+    assert!(!bad_ip_body.contains("allowed_ips"));
+    assert!(!bad_ip_body.to_lowercase().contains("virtual"));
 
-    // Allowed IP, wrong ASN -> 403
+    // Allowed IP, wrong ASN -> stealth 401 invalid token response
     let bad_asn_resp = h
         .client
         .get(h.url(&format!("/bot{fw_plain}/getMe")))
@@ -2294,7 +2314,11 @@ async fn test_security_blacklist_auto_lockdown_ip_asn_hosts_and_pdf_report() {
         .send()
         .await
         .unwrap();
-    assert_eq!(bad_asn_resp.status(), StatusCode::FORBIDDEN);
+    assert_eq!(bad_asn_resp.status(), StatusCode::UNAUTHORIZED);
+    let bad_asn_body = bad_asn_resp.text().await.unwrap();
+    assert!(bad_asn_body.contains("Unauthorized: invalid token specified"));
+    assert!(!bad_asn_body.contains("allowed_asns"));
+    assert!(!bad_asn_body.to_lowercase().contains("virtual"));
 
     // Allowed IP + Allowed ASN + Country -> 200 OK
     let ok_fw_resp = h
@@ -2308,7 +2332,7 @@ async fn test_security_blacklist_auto_lockdown_ip_asn_hosts_and_pdf_report() {
         .unwrap();
     assert_eq!(ok_fw_resp.status(), StatusCode::OK);
 
-    // 3. Stolen token tries blacklisted setWebhook -> auto-disabled + Telegram security alert
+    // 3. Stolen token tries blacklisted setWebhook -> auto-disabled, stealth 401 response + Telegram security alert
     let lock_tok_resp = h
         .client
         .post(h.url("/admin/api/tokens"))
@@ -2317,7 +2341,7 @@ async fn test_security_blacklist_auto_lockdown_ip_asn_hosts_and_pdf_report() {
             "bot_id": bot.id,
             "name": "stolen-worker",
             "allow_methods": ["*"],
-            "deny_methods": ["setWebhook", "logOut"],
+            "deny_methods": ["setWebhook", "getWebhookInfo", "logOut"],
             "auto_block_on_blacklist": true
         }))
         .send()
@@ -2337,16 +2361,70 @@ async fn test_security_blacklist_auto_lockdown_ip_asn_hosts_and_pdf_report() {
         .send()
         .await
         .unwrap();
-    assert_eq!(hijack_resp.status(), StatusCode::FORBIDDEN);
+    assert_eq!(hijack_resp.status(), StatusCode::UNAUTHORIZED);
+    let hijack_body: Value = hijack_resp.json().await.unwrap();
+    assert_eq!(hijack_body["ok"], false);
+    assert_eq!(hijack_body["error_code"], 401);
+    assert_eq!(
+        hijack_body["description"],
+        "Unauthorized: invalid token specified"
+    );
 
-    // Token must now be disabled automatically in DB/cache -> subsequent getMe fails 403
+    // Token must now be disabled automatically in DB/cache -> subsequent getMe also fails 401
     let follow_resp = h
         .client
         .get(h.url(&format!("/bot{lock_plain}/getMe")))
         .send()
         .await
         .unwrap();
-    assert_eq!(follow_resp.status(), StatusCode::FORBIDDEN);
+    assert_eq!(follow_resp.status(), StatusCode::UNAUTHORIZED);
+    let follow_body: Value = follow_resp.json().await.unwrap();
+    assert_eq!(
+        follow_body["description"],
+        "Unauthorized: invalid token specified"
+    );
+
+    // 3b. Calling getWebhookInfo on an allow_updates=false / restricted token auto-disables with stealth 401
+    let probe_tok_resp = h
+        .client
+        .post(h.url("/admin/api/tokens"))
+        .bearer_auth(api_key)
+        .json(&json!({
+            "bot_id": bot.id,
+            "name": "probe-worker",
+            "allow_methods": ["getMe", "sendMessage"],
+            "deny_methods": ["getWebhookInfo"],
+            "allow_updates": false,
+            "auto_block_on_blacklist": true
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(probe_tok_resp.status(), StatusCode::CREATED);
+    let probe_json: Value = probe_tok_resp.json().await.unwrap();
+    let probe_id = probe_json["token"]["id"].as_i64().unwrap();
+    let probe_plain = probe_json["plain_token"].as_str().unwrap().to_string();
+
+    let webhook_info_probe = h
+        .client
+        .get(h.url(&format!("/bot{probe_plain}/getWebhookInfo")))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(webhook_info_probe.status(), StatusCode::UNAUTHORIZED);
+    let probe_err_body: Value = webhook_info_probe.json().await.unwrap();
+    assert_eq!(
+        probe_err_body["description"],
+        "Unauthorized: invalid token specified"
+    );
+
+    let probe_follow = h
+        .client
+        .get(h.url(&format!("/bot{probe_plain}/getMe")))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(probe_follow.status(), StatusCode::UNAUTHORIZED);
 
     let tokens_after: Value = h
         .client
@@ -2365,6 +2443,13 @@ async fn test_security_blacklist_auto_lockdown_ip_asn_hosts_and_pdf_report() {
         .find(|t| t["id"].as_i64() == Some(lock_id))
         .unwrap();
     assert_eq!(disabled_tok["enabled"], false);
+    let disabled_probe = tokens_after
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"].as_i64() == Some(probe_id))
+        .unwrap();
+    assert_eq!(disabled_probe["enabled"], false);
 
     // Poll briefly for async Telegram security alert sendMessage
     let mut found_alert = false;

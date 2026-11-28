@@ -1219,7 +1219,7 @@ function TokenFormFields({
               onChange={(e) =>
                 setForm((f) => ({ ...f, deny_methods: e.target.value }))
               }
-              placeholder="logOut, close, setWebhook"
+              placeholder="logOut, close, setWebhook, getWebhookInfo"
             />
           </Field>
         </div>

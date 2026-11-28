@@ -116,7 +116,7 @@ pub struct MethodPolicyRejection {
 
 impl MethodPolicyRejection {
     /// Returns true if the caller hit a blacklist / critical hijack method trigger
-    /// (hard deny, explicit token deny_methods, or calling setWebhook/deleteWebhook when unauthorized).
+    /// (hard deny, explicit token deny_methods, or calling webhook control methods when unauthorized).
     pub fn is_blacklist_trigger(&self) -> bool {
         matches!(
             self.kind,
@@ -158,7 +158,7 @@ pub fn evaluate_method_policy(
     if token.allow_methods.is_empty() || !matches_any_glob(&token.allow_methods, &method_lower) {
         let kind = if matches!(
             method_lower.as_str(),
-            "setwebhook" | "deletewebhook" | "logout" | "close"
+            "setwebhook" | "deletewebhook" | "getwebhookinfo" | "logout" | "close"
         ) {
             MethodDenyKind::SensitiveControlNotAllowed
         } else {

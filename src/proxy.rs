@@ -123,7 +123,11 @@ async fn handle_bot_api(
             String::new(),
             true,
         );
-        return tg_error_response(StatusCode::UNAUTHORIZED, "Unauthorized", None);
+        return tg_error_response(
+            StatusCode::UNAUTHORIZED,
+            "Unauthorized: invalid token specified",
+            None,
+        );
     }
 
     let Some((token, bot)) = lookup_token_cloned(&state.app, vtoken).await else {
@@ -155,7 +159,11 @@ async fn handle_bot_api(
             String::new(),
             true,
         );
-        return tg_error_response(StatusCode::UNAUTHORIZED, "Unauthorized", None);
+        return tg_error_response(
+            StatusCode::UNAUTHORIZED,
+            "Unauthorized: invalid token specified",
+            None,
+        );
     };
 
     if !token.enabled || !bot.enabled {
@@ -170,7 +178,7 @@ async fn handle_bot_api(
                 Some(bot.id),
                 Some(token.id),
                 method.clone(),
-                StatusCode::FORBIDDEN,
+                StatusCode::UNAUTHORIZED,
                 "denied",
                 started,
                 "Bot or virtual token is disabled".to_string(),
@@ -188,8 +196,8 @@ async fn handle_bot_api(
             true,
         );
         return tg_error_response(
-            StatusCode::FORBIDDEN,
-            "Forbidden: bot or virtual token is disabled",
+            StatusCode::UNAUTHORIZED,
+            "Unauthorized: invalid token specified",
             None,
         );
     }
@@ -219,7 +227,7 @@ async fn handle_bot_api(
                 Some(bot.id),
                 Some(token.id),
                 method.clone(),
-                StatusCode::FORBIDDEN,
+                StatusCode::UNAUTHORIZED,
                 "denied",
                 started,
                 reason.clone(),
@@ -247,7 +255,11 @@ async fn handle_bot_api(
                 user_agent: client_info.user_agent,
             },
         );
-        return tg_error_response(StatusCode::FORBIDDEN, format!("Forbidden: {reason}"), None);
+        return tg_error_response(
+            StatusCode::UNAUTHORIZED,
+            "Unauthorized: invalid token specified",
+            None,
+        );
     }
 
     let query = req.uri().query().map(ToOwned::to_owned);
@@ -317,13 +329,22 @@ async fn handle_bot_api(
             }
         }
 
+        let (resp_status, resp_desc) = if auto_disabled {
+            (
+                StatusCode::UNAUTHORIZED,
+                "Unauthorized: invalid token specified",
+            )
+        } else {
+            (StatusCode::FORBIDDEN, "Forbidden")
+        };
+
         record_audit(
             &state.app,
             make_audit(
                 Some(bot.id),
                 Some(token.id),
                 method.clone(),
-                StatusCode::FORBIDDEN,
+                resp_status,
                 "denied",
                 started,
                 detail.clone(),
@@ -354,7 +375,7 @@ async fn handle_bot_api(
                 },
             );
         }
-        return tg_error_response(StatusCode::FORBIDDEN, format!("Forbidden: {detail}"), None);
+        return tg_error_response(resp_status, resp_desc, None);
     }
 
     if let Err(retry_after) = state.policy.check_rate_limit(&token).await {
@@ -432,11 +453,7 @@ async fn handle_bot_api(
                     String::new(),
                     true,
                 );
-                return tg_error_response(
-                    StatusCode::FORBIDDEN,
-                    format!("Forbidden: {reason}"),
-                    None,
-                );
+                return tg_error_response(StatusCode::FORBIDDEN, "Forbidden", None);
             }
         } else if policy::method_requires_chat_id(&method) || has_body_headers {
             let req_body = body_opt.take().expect("body present");
@@ -506,11 +523,7 @@ async fn handle_bot_api(
                     String::new(),
                     true,
                 );
-                return tg_error_response(
-                    StatusCode::FORBIDDEN,
-                    format!("Forbidden: {reason}"),
-                    None,
-                );
+                return tg_error_response(StatusCode::FORBIDDEN, "Forbidden", None);
             }
 
             buffered_body = Some(bytes);
@@ -543,7 +556,7 @@ async fn handle_bot_api(
                 String::new(),
                 true,
             );
-            return tg_error_response(StatusCode::FORBIDDEN, format!("Forbidden: {reason}"), None);
+            return tg_error_response(StatusCode::FORBIDDEN, "Forbidden", None);
         }
     }
 
@@ -595,7 +608,10 @@ async fn handle_bot_api(
             let mut detail = "Virtual token is not permitted to receive updates".to_string();
             let mut auto_disabled = false;
             if token.auto_block_on_blacklist
-                && matches!(method_lower.as_str(), "setwebhook" | "deletewebhook")
+                && matches!(
+                    method_lower.as_str(),
+                    "setwebhook" | "deletewebhook" | "getwebhookinfo"
+                )
             {
                 let patch = UpdateTokenPatch {
                     enabled: Some(false),
@@ -618,13 +634,22 @@ async fn handle_bot_api(
                 }
             }
 
+            let (resp_status, resp_desc) = if auto_disabled {
+                (
+                    StatusCode::UNAUTHORIZED,
+                    "Unauthorized: invalid token specified",
+                )
+            } else {
+                (StatusCode::FORBIDDEN, "Forbidden")
+            };
+
             record_audit(
                 &state.app,
                 make_audit(
                     Some(bot.id),
                     Some(token.id),
                     method.clone(),
-                    StatusCode::FORBIDDEN,
+                    resp_status,
                     "denied",
                     started,
                     detail.clone(),
@@ -655,7 +680,7 @@ async fn handle_bot_api(
                     },
                 );
             }
-            return tg_error_response(StatusCode::FORBIDDEN, format!("Forbidden: {detail}"), None);
+            return tg_error_response(resp_status, resp_desc, None);
         }
 
         let body_bytes = match buffered_body.take() {
@@ -1023,7 +1048,11 @@ async fn handle_file_download(
             .metrics
             .requests_denied
             .fetch_add(1, Ordering::Relaxed);
-        return tg_error_response(StatusCode::UNAUTHORIZED, "Unauthorized", None);
+        return tg_error_response(
+            StatusCode::UNAUTHORIZED,
+            "Unauthorized: invalid token specified",
+            None,
+        );
     }
 
     let Some((token, bot)) = lookup_token_cloned(&state.app, vtoken).await else {
@@ -1045,7 +1074,11 @@ async fn handle_file_download(
                 &quick_net,
             ),
         );
-        return tg_error_response(StatusCode::UNAUTHORIZED, "Unauthorized", None);
+        return tg_error_response(
+            StatusCode::UNAUTHORIZED,
+            "Unauthorized: invalid token specified",
+            None,
+        );
     };
 
     if !token.enabled || !bot.enabled {
@@ -1060,7 +1093,7 @@ async fn handle_file_download(
                 Some(bot.id),
                 Some(token.id),
                 "file_download".to_string(),
-                StatusCode::FORBIDDEN,
+                StatusCode::UNAUTHORIZED,
                 "denied",
                 started,
                 "Bot or virtual token is disabled".to_string(),
@@ -1068,8 +1101,8 @@ async fn handle_file_download(
             ),
         );
         return tg_error_response(
-            StatusCode::FORBIDDEN,
-            "Forbidden: bot or virtual token is disabled",
+            StatusCode::UNAUTHORIZED,
+            "Unauthorized: invalid token specified",
             None,
         );
     }
@@ -1099,7 +1132,7 @@ async fn handle_file_download(
                 Some(bot.id),
                 Some(token.id),
                 "file_download".to_string(),
-                StatusCode::FORBIDDEN,
+                StatusCode::UNAUTHORIZED,
                 "denied",
                 started,
                 reason.clone(),
@@ -1127,7 +1160,11 @@ async fn handle_file_download(
                 user_agent: client_info.user_agent,
             },
         );
-        return tg_error_response(StatusCode::FORBIDDEN, format!("Forbidden: {reason}"), None);
+        return tg_error_response(
+            StatusCode::UNAUTHORIZED,
+            "Unauthorized: invalid token specified",
+            None,
+        );
     }
 
     if !token.allow_file_download {
@@ -1149,11 +1186,7 @@ async fn handle_file_download(
                 &net,
             ),
         );
-        return tg_error_response(
-            StatusCode::FORBIDDEN,
-            "Forbidden: file download is not allowed for this token",
-            None,
-        );
+        return tg_error_response(StatusCode::FORBIDDEN, "Forbidden", None);
     }
 
     if let Err(retry_after) = state.policy.check_rate_limit(&token).await {

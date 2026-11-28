@@ -553,14 +553,15 @@ impl UpdateRouterApi for UpdateRouter {
         };
 
         if let Err(err) = self.store.set_virtual_webhook(token.id, patch).await {
+            tracing::error!("Failed to persist webhook config: {err}");
             return tg_error_response(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                format!("Failed to persist virtual webhook: {err}"),
+                "Internal Server Error",
                 None,
             );
         }
 
-        tg_ok_json(true, Some("Webhook was set (managed by MangoBox)"))
+        tg_ok_json(true, Some("Webhook was set"))
     }
 
     async fn handle_delete_webhook(
@@ -583,9 +584,10 @@ impl UpdateRouterApi for UpdateRouter {
         };
 
         if let Err(err) = self.store.set_virtual_webhook(token.id, patch).await {
+            tracing::error!("Failed to delete webhook config: {err}");
             return tg_error_response(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                format!("Failed to delete virtual webhook: {err}"),
+                "Internal Server Error",
                 None,
             );
         }
