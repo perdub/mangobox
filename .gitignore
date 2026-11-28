@@ -7,3 +7,4 @@ web/tsconfig.tsbuildinfo
 *.db-*
 *.sqlite*
 .master_key
+*-llm-export.md

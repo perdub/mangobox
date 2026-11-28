@@ -1,9 +1,11 @@
 import React, { useState } from 'react';
 import { Lock, ShieldCheck, Terminal } from 'lucide-react';
 import { api, ApiError } from '../api';
-import { Button, Card, Field, Input } from './ui';
+import { useI18n } from '../i18n';
+import { Button, Card, Field, Input, LangToggle } from './ui';
 
 export function LoginView({ onSuccess }: { onSuccess: () => void }) {
+  const { t } = useI18n();
   const [username, setUsername] = useState('admin');
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
@@ -18,9 +20,9 @@ export function LoginView({ onSuccess }: { onSuccess: () => void }) {
       onSuccess();
     } catch (err) {
       if (err instanceof ApiError) {
-        setError(err.status === 401 ? 'Invalid username or password.' : err.message);
+        setError(err.status === 401 ? t.login.invalidCredentials : err.message);
       } else {
-        setError('Unable to reach MangoBox API.');
+        setError(t.login.networkError);
       }
     } finally {
       setLoading(false);
@@ -28,7 +30,11 @@ export function LoginView({ onSuccess }: { onSuccess: () => void }) {
   }
 
   return (
-    <div className="min-h-screen bg-[#0B0D14] flex flex-col items-center justify-center p-4">
+    <div className="relative min-h-screen bg-[#0B0D14] flex flex-col items-center justify-center p-4">
+      <div className="absolute top-4 right-4">
+        <LangToggle />
+      </div>
+
       <div className="w-full max-w-md space-y-6">
         <div className="flex flex-col items-center text-center">
           <div className="mb-4 flex h-12 w-12 items-center justify-center rounded-2xl border border-[#F59E0B]/40 bg-[#F59E0B]/10 shadow-lg shadow-[#F59E0B]/10">
@@ -37,19 +43,17 @@ export function LoginView({ onSuccess }: { onSuccess: () => void }) {
           <div className="flex items-center gap-2">
             <h1 className="text-2xl font-bold tracking-tight text-white">MangoBox</h1>
             <span className="rounded border border-[#F472B6]/30 bg-[#F472B6]/10 px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-[#F472B6]">
-              Admin
+              {t.login.adminBadge}
             </span>
           </div>
-          <p className="mt-1.5 text-xs text-slate-400">
-            Local Telegram Bot API Gateway &amp; Virtual Token Console
-          </p>
+          <p className="mt-1.5 text-xs text-slate-400">{t.login.subtitle}</p>
         </div>
 
         <Card className="p-6">
           <form onSubmit={handleSubmit} className="space-y-4">
             <div className="flex items-center gap-2 border-b border-[#22283A] pb-3">
               <Lock className="h-4 w-4 text-[#38BDF8]" />
-              <span className="text-sm font-medium text-slate-200">Sign in to Gateway</span>
+              <span className="text-sm font-medium text-slate-200">{t.login.heading}</span>
             </div>
 
             {error && (
@@ -58,7 +62,7 @@ export function LoginView({ onSuccess }: { onSuccess: () => void }) {
               </div>
             )}
 
-            <Field label="Username">
+            <Field label={t.login.username}>
               <Input
                 type="text"
                 autoComplete="username"
@@ -69,7 +73,7 @@ export function LoginView({ onSuccess }: { onSuccess: () => void }) {
               />
             </Field>
 
-            <Field label="Password">
+            <Field label={t.login.password}>
               <Input
                 type="password"
                 autoComplete="current-password"
@@ -81,14 +85,14 @@ export function LoginView({ onSuccess }: { onSuccess: () => void }) {
             </Field>
 
             <Button type="submit" variant="primary" className="w-full" disabled={loading}>
-              {loading ? 'Authenticating…' : 'Sign In'}
+              {loading ? t.login.authenticating : t.login.signIn}
             </Button>
           </form>
         </Card>
 
         <div className="flex items-center justify-center gap-2 text-[11px] text-slate-500">
           <ShieldCheck className="h-3.5 w-3.5 text-[#34D399]" />
-          <span>Session cookie + CSRF header protection active</span>
+          <span>{t.login.securityNote}</span>
         </div>
       </div>
     </div>

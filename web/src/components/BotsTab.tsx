@@ -9,6 +9,7 @@ import {
   Webhook,
 } from 'lucide-react';
 import { api, ApiError } from '../api';
+import { useI18n } from '../i18n';
 import type { BotPublicDto, IngressMode } from '../types';
 import { formatTimestamp } from '../utils/format';
 import {
@@ -23,10 +24,10 @@ import {
   Select,
 } from './ui';
 
-const INGRESS_LABELS: Record<IngressMode, { label: string; tone: 'sky' | 'pink' | 'mango' }> = {
-  managed_polling: { label: 'Managed Polling', tone: 'sky' },
-  managed_webhook: { label: 'Managed Webhook', tone: 'pink' },
-  passthrough: { label: 'Passthrough', tone: 'mango' },
+const INGRESS_TONES: Record<IngressMode, 'sky' | 'pink' | 'mango'> = {
+  managed_polling: 'sky',
+  managed_webhook: 'pink',
+  passthrough: 'mango',
 };
 
 export function BotsTab({
@@ -38,6 +39,7 @@ export function BotsTab({
   onReload: () => Promise<void>;
   onNotify: (msg: string, tone?: 'success' | 'danger') => void;
 }) {
+  const { lang, t } = useI18n();
   const [addOpen, setAddOpen] = useState(false);
   const [editBot, setEditBot] = useState<BotPublicDto | null>(null);
   const [deleteBot, setDeleteBot] = useState<BotPublicDto | null>(null);
@@ -70,10 +72,10 @@ export function BotsTab({
       setBotName('');
       setLogoutCloud(false);
       setIngressMode('managed_polling');
-      onNotify('Bot added successfully.');
+      onNotify(t.bots.toasts.added);
       await onReload();
     } catch (err) {
-      onNotify(err instanceof ApiError ? err.message : 'Failed to create bot.', 'danger');
+      onNotify(err instanceof ApiError ? err.message : t.bots.toasts.addFailed, 'danger');
     } finally {
       setSubmitting(false);
     }
@@ -97,10 +99,10 @@ export function BotsTab({
         ingress_mode: editIngress,
       });
       setEditBot(null);
-      onNotify('Bot updated.');
+      onNotify(t.bots.toasts.updated);
       await onReload();
     } catch (err) {
-      onNotify(err instanceof ApiError ? err.message : 'Failed to update bot.', 'danger');
+      onNotify(err instanceof ApiError ? err.message : t.bots.toasts.updateFailed, 'danger');
     } finally {
       setSubmitting(false);
     }
@@ -110,10 +112,10 @@ export function BotsTab({
     setBusyId(bot.id);
     try {
       await api.updateBot(bot.id, { enabled: !bot.enabled });
-      onNotify(`${bot.name} ${bot.enabled ? 'disabled' : 'enabled'}.`);
+      onNotify(t.bots.toasts.toggled(bot.name, bot.enabled));
       await onReload();
     } catch (err) {
-      onNotify(err instanceof ApiError ? err.message : 'Toggle failed.', 'danger');
+      onNotify(err instanceof ApiError ? err.message : t.bots.toasts.toggleFailed, 'danger');
     } finally {
       setBusyId(null);
     }
@@ -123,10 +125,10 @@ export function BotsTab({
     setBusyId(bot.id);
     try {
       await api.updateBot(bot.id, { ingress_mode: mode });
-      onNotify(`Ingress mode updated to ${mode}.`);
+      onNotify(t.bots.toasts.ingressUpdated(mode));
       await onReload();
     } catch (err) {
-      onNotify(err instanceof ApiError ? err.message : 'Ingress update failed.', 'danger');
+      onNotify(err instanceof ApiError ? err.message : t.bots.toasts.ingressFailed, 'danger');
     } finally {
       setBusyId(null);
     }
@@ -136,10 +138,10 @@ export function BotsTab({
     setBusyId(bot.id);
     try {
       await api.syncWebhook(bot.id);
-      onNotify(`Synced webhook / ingress for @${bot.username || bot.name}.`);
+      onNotify(t.bots.toasts.synced(bot.username || bot.name));
       await onReload();
     } catch (err) {
-      onNotify(err instanceof ApiError ? err.message : 'Sync webhook failed.', 'danger');
+      onNotify(err instanceof ApiError ? err.message : t.bots.toasts.syncFailed, 'danger');
     } finally {
       setBusyId(null);
     }
@@ -149,10 +151,10 @@ export function BotsTab({
     setBusyId(bot.id);
     try {
       await api.logoutCloud(bot.id);
-      onNotify(`Logged out @${bot.username || bot.name} from cloud Bot API.`);
+      onNotify(t.bots.toasts.loggedOut(bot.username || bot.name));
       await onReload();
     } catch (err) {
-      onNotify(err instanceof ApiError ? err.message : 'Cloud logOut failed.', 'danger');
+      onNotify(err instanceof ApiError ? err.message : t.bots.toasts.logoutFailed, 'danger');
     } finally {
       setBusyId(null);
     }
@@ -164,10 +166,10 @@ export function BotsTab({
     try {
       await api.deleteBot(deleteBot.id);
       setDeleteBot(null);
-      onNotify('Bot deleted.');
+      onNotify(t.bots.toasts.deleted);
       await onReload();
     } catch (err) {
-      onNotify(err instanceof ApiError ? err.message : 'Delete failed.', 'danger');
+      onNotify(err instanceof ApiError ? err.message : t.bots.toasts.deleteFailed, 'danger');
     } finally {
       setSubmitting(false);
     }
@@ -177,33 +179,32 @@ export function BotsTab({
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-lg font-semibold text-white">Telegram Bots</h2>
-          <p className="text-xs text-slate-400">
-            Manage upstream real bot tokens, ingress mode (polling vs webhook), and cloud migration
-          </p>
+          <h2 className="text-lg font-semibold text-white">{t.bots.title}</h2>
+          <p className="text-xs text-slate-400">{t.bots.subtitle}</p>
         </div>
         <Button variant="primary" size="sm" onClick={() => setAddOpen(true)}>
           <Plus className="h-4 w-4" />
-          Add Bot
+          {t.bots.addBot}
         </Button>
       </div>
 
       {bots.length === 0 ? (
         <EmptyState
           icon={<Bot className="h-6 w-6 text-[#38BDF8]" />}
-          title="No bots configured"
-          description="Register your first Telegram bot token from @BotFather to start issuing Virtual Tokens."
+          title={t.bots.emptyTitle}
+          description={t.bots.emptyDesc}
           action={
             <Button variant="primary" size="sm" onClick={() => setAddOpen(true)}>
               <Plus className="h-4 w-4" />
-              Add Bot
+              {t.bots.addBot}
             </Button>
           }
         />
       ) : (
         <div className="grid grid-cols-1 gap-4">
           {bots.map((bot) => {
-            const ingressMeta = INGRESS_LABELS[bot.ingress_mode];
+            const ingressTone = INGRESS_TONES[bot.ingress_mode];
+            const ingressLabel = t.bots.ingressLabels[bot.ingress_mode];
             const isBusy = busyId === bot.id;
             return (
               <Card key={bot.id} className="p-4">
@@ -216,42 +217,44 @@ export function BotsTab({
                         <span className="font-mono text-xs text-[#38BDF8]">@{bot.username}</span>
                       )}
                       <Badge tone={bot.enabled ? 'success' : 'danger'}>
-                        {bot.enabled ? 'Enabled' : 'Disabled'}
+                        {bot.enabled ? t.common.enabled : t.common.disabled}
                       </Badge>
-                      <Badge tone={ingressMeta.tone}>{ingressMeta.label}</Badge>
+                      <Badge tone={ingressTone}>{ingressLabel}</Badge>
                     </div>
 
                     <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5 text-xs text-slate-400">
                       <span>
-                        TG ID:{' '}
+                        {t.bots.tgId}{' '}
                         <code className="font-mono text-slate-200">{bot.tg_bot_id}</code>
                       </span>
                       <span>
-                        Token:{' '}
+                        {t.bots.token}{' '}
                         <code className="font-mono text-slate-200">{bot.real_token_masked}</code>
                       </span>
                       <span>
-                        Offset:{' '}
+                        {t.bots.offset}{' '}
                         <code className="font-mono text-slate-200 tabular-nums">
                           {bot.last_update_offset}
                         </code>
                       </span>
-                      <span>Updated: {formatTimestamp(bot.updated_at)}</span>
+                      <span>
+                        {t.bots.updated} {formatTimestamp(bot.updated_at, lang)}
+                      </span>
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2 text-xs">
-                      <span className="text-slate-500">Webhook Ingress URL:</span>
+                      <span className="text-slate-500">{t.bots.webhookIngressUrl}</span>
                       <code className="rounded border border-[#22283A] bg-[#0B0D14] px-2 py-0.5 font-mono text-[11px] text-slate-300">
                         {bot.webhook_url}
                       </code>
-                      <CopyButton value={bot.webhook_url} label="Copy" />
+                      <CopyButton value={bot.webhook_url} label={t.common.copy} />
                     </div>
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
                     <div className="w-44">
                       <Select
-                        aria-label={`Ingress mode for ${bot.name}`}
+                        aria-label={t.bots.ingressAria(bot.name)}
                         value={bot.ingress_mode}
                         disabled={isBusy}
                         onChange={(e) =>
@@ -270,32 +273,32 @@ export function BotsTab({
                       disabled={isBusy}
                       onClick={() => handleToggleEnabled(bot)}
                     >
-                      {bot.enabled ? 'Disable' : 'Enable'}
+                      {bot.enabled ? t.common.disable : t.common.enable}
                     </Button>
 
                     <Button
                       size="sm"
                       disabled={isBusy}
                       onClick={() => handleSyncWebhook(bot)}
-                      title="Sync Telegram upstream webhook / ingress"
+                      title={t.bots.syncWebhookTitle}
                     >
                       <Webhook className="h-3.5 w-3.5 text-[#F472B6]" />
-                      Sync Webhook
+                      {t.bots.syncWebhook}
                     </Button>
 
                     <Button
                       size="sm"
                       disabled={isBusy}
                       onClick={() => handleLogoutCloud(bot)}
-                      title="Call logOut on api.telegram.org when switching to Local Bot API"
+                      title={t.bots.logoutCloudTitle}
                     >
                       <CloudOff className="h-3.5 w-3.5 text-[#F59E0B]" />
-                      Logout Cloud
+                      {t.bots.logoutCloud}
                     </Button>
 
                     <Button size="sm" disabled={isBusy} onClick={() => openEdit(bot)}>
                       <Edit3 className="h-3.5 w-3.5" />
-                      Edit
+                      {t.common.edit}
                     </Button>
 
                     <Button
@@ -318,14 +321,11 @@ export function BotsTab({
       <Modal
         open={addOpen}
         onClose={() => setAddOpen(false)}
-        title="Add Telegram Bot"
-        subtitle="MangoBox validates the real token via getMe and stores it securely."
+        title={t.bots.addModalTitle}
+        subtitle={t.bots.addModalSubtitle}
       >
         <form onSubmit={handleAddSubmit} className="space-y-4">
-          <Field
-            label="Real Bot Token"
-            hint="Format: 123456789:ABCdefGHI... from @BotFather"
-          >
+          <Field label={t.bots.realTokenLabel} hint={t.bots.realTokenHint}>
             <Input
               type="password"
               value={realToken}
@@ -335,22 +335,22 @@ export function BotsTab({
             />
           </Field>
 
-          <Field label="Display Name (optional)" hint="Defaults to the Telegram bot's first_name">
+          <Field label={t.bots.displayNameOptional} hint={t.bots.displayNameHint}>
             <Input
               value={botName}
               onChange={(e) => setBotName(e.target.value)}
-              placeholder="Production Support Bot"
+              placeholder={t.bots.displayNamePlaceholder}
             />
           </Field>
 
-          <Field label="Ingress Mode">
+          <Field label={t.bots.ingressModeLabel}>
             <Select
               value={ingressMode}
               onChange={(e) => setIngressMode(e.target.value as IngressMode)}
             >
-              <option value="managed_polling">managed_polling (Gateway polls getUpdates)</option>
-              <option value="managed_webhook">managed_webhook (Telegram pushes to Gateway)</option>
-              <option value="passthrough">passthrough (Direct client getUpdates)</option>
+              <option value="managed_polling">{t.bots.ingressDescriptions.managed_polling}</option>
+              <option value="managed_webhook">{t.bots.ingressDescriptions.managed_webhook}</option>
+              <option value="passthrough">{t.bots.ingressDescriptions.passthrough}</option>
             </Select>
           </Field>
 
@@ -362,25 +362,23 @@ export function BotsTab({
               className="mt-0.5 rounded border-[#22283A] bg-[#131722] accent-[#F59E0B]"
             />
             <span>
-              <strong className="text-white">Logout from Cloud Bot API</strong>
-              <span className="block text-[11px] text-slate-400">
-                Required once when migrating an existing bot from api.telegram.org to a local telegram-bot-api server.
-              </span>
+              <strong className="text-white">{t.bots.logoutCloudTitleCheck}</strong>
+              <span className="block text-[11px] text-slate-400">{t.bots.logoutCloudDesc}</span>
             </span>
           </label>
 
           <div className="flex justify-end gap-2 pt-2">
             <Button type="button" onClick={() => setAddOpen(false)}>
-              Cancel
+              {t.common.cancel}
             </Button>
             <Button type="submit" variant="primary" disabled={submitting}>
               {submitting ? (
                 <>
                   <RefreshCw className="h-3.5 w-3.5 animate-spin" />
-                  Adding…
+                  {t.bots.adding}
                 </>
               ) : (
-                'Add Bot'
+                t.bots.addBot
               )}
             </Button>
           </div>
@@ -391,43 +389,40 @@ export function BotsTab({
       <Modal
         open={Boolean(editBot)}
         onClose={() => setEditBot(null)}
-        title={`Edit Bot${editBot ? `: ${editBot.name}` : ''}`}
+        title={t.bots.editModalTitle(editBot?.name)}
       >
         <form onSubmit={handleEditSubmit} className="space-y-4">
-          <Field label="Display Name">
+          <Field label={t.bots.displayName}>
             <Input
               value={editName}
               onChange={(e) => setEditName(e.target.value)}
               required
             />
           </Field>
-          <Field
-            label="Replace Real Token (optional)"
-            hint="Leave blank to keep existing token"
-          >
+          <Field label={t.bots.replaceTokenLabel} hint={t.bots.replaceTokenHint}>
             <Input
               type="password"
               value={editToken}
               onChange={(e) => setEditToken(e.target.value)}
-              placeholder="Leave blank to keep current token"
+              placeholder={t.bots.replaceTokenPlaceholder}
             />
           </Field>
-          <Field label="Ingress Mode">
+          <Field label={t.bots.ingressModeLabel}>
             <Select
               value={editIngress}
               onChange={(e) => setEditIngress(e.target.value as IngressMode)}
             >
-              <option value="managed_polling">managed_polling</option>
-              <option value="managed_webhook">managed_webhook</option>
-              <option value="passthrough">passthrough</option>
+              <option value="managed_polling">{t.bots.ingressDescriptions.managed_polling}</option>
+              <option value="managed_webhook">{t.bots.ingressDescriptions.managed_webhook}</option>
+              <option value="passthrough">{t.bots.ingressDescriptions.passthrough}</option>
             </Select>
           </Field>
           <div className="flex justify-end gap-2 pt-2">
             <Button type="button" onClick={() => setEditBot(null)}>
-              Cancel
+              {t.common.cancel}
             </Button>
             <Button type="submit" variant="primary" disabled={submitting}>
-              {submitting ? 'Saving…' : 'Save Changes'}
+              {submitting ? t.common.saving : t.common.saveChanges}
             </Button>
           </div>
         </form>
@@ -437,21 +432,21 @@ export function BotsTab({
       <Modal
         open={Boolean(deleteBot)}
         onClose={() => setDeleteBot(null)}
-        title="Delete Bot"
-        subtitle="This removes the bot and invalidates its virtual tokens."
+        title={t.bots.deleteModalTitle}
+        subtitle={t.bots.deleteModalSubtitle}
       >
         <div className="space-y-4">
           <p className="text-sm text-slate-300">
-            Are you sure you want to delete{' '}
+            {t.bots.deleteConfirmBefore}{' '}
             <strong className="text-white">{deleteBot?.name}</strong> (
             <code className="font-mono text-xs text-[#38BDF8]">
               @{deleteBot?.username || deleteBot?.tg_bot_id}
             </code>
-            )?
+            ){t.bots.deleteConfirmAfter}
           </p>
           <div className="flex justify-end gap-2">
             <Button type="button" onClick={() => setDeleteBot(null)}>
-              Cancel
+              {t.common.cancel}
             </Button>
             <Button
               type="button"
@@ -459,7 +454,7 @@ export function BotsTab({
               disabled={submitting}
               onClick={handleConfirmDelete}
             >
-              {submitting ? 'Deleting…' : 'Delete Bot'}
+              {submitting ? t.bots.deleting : t.bots.deleteBot}
             </Button>
           </div>
         </div>

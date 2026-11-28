@@ -20,24 +20,26 @@ import { LoginView } from './components/LoginView';
 import { MaintenanceTab } from './components/MaintenanceTab';
 import { TokensTab } from './components/TokensTab';
 import { UpdatesTab } from './components/UpdatesTab';
+import { LangToggle } from './components/ui';
+import { useI18n } from './i18n';
 import type { AdminStatusDto, BotPublicDto, NavTab, TokenPublicDto } from './types';
 
-interface NavItem {
+interface NavItemConfig {
   id: NavTab;
-  label: string;
   icon: React.ComponentType<{ className?: string }>;
 }
 
-const NAV_ITEMS: NavItem[] = [
-  { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
-  { id: 'bots', label: 'Bots', icon: Bot },
-  { id: 'tokens', label: 'Tokens & Routing', icon: KeyRound },
-  { id: 'updates', label: 'Live Updates', icon: Radio },
-  { id: 'audit', label: 'Audit Log', icon: FileText },
-  { id: 'maintenance', label: 'Maintenance', icon: Wrench },
+const NAV_ITEMS: NavItemConfig[] = [
+  { id: 'dashboard', icon: LayoutDashboard },
+  { id: 'bots', icon: Bot },
+  { id: 'tokens', icon: KeyRound },
+  { id: 'updates', icon: Radio },
+  { id: 'audit', icon: FileText },
+  { id: 'maintenance', icon: Wrench },
 ];
 
 export function App() {
+  const { t } = useI18n();
   const [authState, setAuthState] = useState<'checking' | 'unauthenticated' | 'authenticated'>(
     'checking',
   );
@@ -74,14 +76,14 @@ export function App() {
   const loadCoreData = useCallback(async () => {
     setLoading(true);
     try {
-      const [s, b, t] = await Promise.all([
+      const [s, b, tokenList] = await Promise.all([
         api.getStatus(),
         api.getBots(),
         api.getTokens(),
       ]);
       setStatus(s);
       setBots(b);
-      setTokens(t);
+      setTokens(tokenList);
       setAuthState('authenticated');
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
@@ -89,14 +91,14 @@ export function App() {
       } else {
         setAuthState('authenticated');
         notify(
-          err instanceof ApiError ? err.message : 'Failed to refresh gateway data.',
+          err instanceof ApiError ? err.message : t.app.refreshError,
           'danger',
         );
       }
     } finally {
       setLoading(false);
     }
-  }, [notify]);
+  }, [notify, t.app.refreshError]);
 
   useEffect(() => {
     void loadCoreData();
@@ -119,7 +121,7 @@ export function App() {
       <div className="min-h-screen bg-[#0B0D14] flex items-center justify-center">
         <div className="flex items-center gap-3 text-sm text-slate-400">
           <Activity className="h-4 w-4 animate-pulse text-[#F59E0B]" />
-          <span>Connecting to MangoBox…</span>
+          <span>{t.app.connecting}</span>
         </div>
       </div>
     );
@@ -139,14 +141,17 @@ export function App() {
           <Terminal className="h-5 w-5 text-[#F59E0B]" />
           <span className="font-bold text-white">MangoBox</span>
         </div>
-        <button
-          type="button"
-          onClick={() => setMobileNavOpen((v) => !v)}
-          className="rounded-lg border border-[#22283A] p-1.5 text-slate-300"
-          aria-label="Toggle navigation"
-        >
-          {mobileNavOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
-        </button>
+        <div className="flex items-center gap-2">
+          <LangToggle />
+          <button
+            type="button"
+            onClick={() => setMobileNavOpen((v) => !v)}
+            className="rounded-lg border border-[#22283A] p-1.5 text-slate-300"
+            aria-label={t.app.toggleNav}
+          >
+            {mobileNavOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
+          </button>
+        </div>
       </header>
 
       {/* Sidebar */}
@@ -164,7 +169,7 @@ export function App() {
               <div>
                 <div className="text-sm font-bold tracking-tight text-white">MangoBox</div>
                 <div className="text-[10px] font-mono uppercase tracking-wider text-[#F472B6]">
-                  Bot API Gateway
+                  {t.app.gatewaySubtitle}
                 </div>
               </div>
             </div>
@@ -192,7 +197,7 @@ export function App() {
                     <Icon
                       className={`h-4 w-4 ${active ? 'text-[#F59E0B]' : 'text-slate-500'}`}
                     />
-                    {item.label}
+                    {t.app.nav[item.id]}
                   </span>
                   {item.id === 'bots' && (
                     <span className="font-mono text-[11px] text-slate-500 tabular-nums">
@@ -211,19 +216,24 @@ export function App() {
         </div>
 
         <div className="border-t border-[#22283A] p-4 space-y-3">
+          <div className="hidden lg:flex items-center justify-between text-[11px] text-slate-400">
+            <span>{t.common.language}</span>
+            <LangToggle />
+          </div>
+
           <div className="flex items-center justify-between text-[11px] text-slate-400">
-            <span>tg-api supervisor</span>
+            <span>{t.app.supervisorLabel}</span>
             {supRunning === null ? (
-              <span className="font-mono text-slate-500">external</span>
+              <span className="font-mono text-slate-500">{t.app.supervisorExternal}</span>
             ) : supRunning ? (
               <span className="inline-flex items-center gap-1 text-[#34D399]">
                 <span className="h-1.5 w-1.5 rounded-full bg-[#34D399]" />
-                online
+                {t.app.supervisorOnline}
               </span>
             ) : (
               <span className="inline-flex items-center gap-1 text-[#FB7185]">
                 <span className="h-1.5 w-1.5 rounded-full bg-[#FB7185]" />
-                stopped
+                {t.app.supervisorStopped}
               </span>
             )}
           </div>
@@ -234,7 +244,7 @@ export function App() {
             className="flex w-full items-center justify-center gap-2 rounded-lg border border-[#22283A] bg-[#0B0D14] px-3 py-2 text-xs font-medium text-slate-300 transition-colors hover:border-[#FB7185]/40 hover:text-[#FB7185]"
           >
             <LogOut className="h-3.5 w-3.5" />
-            Sign Out
+            {t.app.signOut}
           </button>
         </div>
       </aside>

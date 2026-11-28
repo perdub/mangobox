@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Check, Copy, X } from 'lucide-react';
+import { useI18n } from '../i18n';
 
 export type BadgeTone = 'neutral' | 'pink' | 'sky' | 'mango' | 'success' | 'danger';
 
@@ -138,6 +139,8 @@ export function Modal({
   maxWidth?: string;
   children: React.ReactNode;
 }) {
+  const { t } = useI18n();
+
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
@@ -168,7 +171,7 @@ export function Modal({
             type="button"
             onClick={onClose}
             className="rounded-lg p-1 text-slate-400 hover:bg-[#181D2B] hover:text-white"
-            aria-label="Close modal"
+            aria-label={t.common.closeModal}
           >
             <X className="h-4 w-4" />
           </button>
@@ -181,13 +184,14 @@ export function Modal({
 
 export function CopyButton({
   value,
-  label = 'Copy',
+  label,
   size = 'sm',
 }: {
   value: string;
   label?: string;
   size?: 'sm' | 'md';
 }) {
+  const { t } = useI18n();
   const [copied, setCopied] = useState(false);
 
   async function handleCopy() {
@@ -205,15 +209,53 @@ export function CopyButton({
       {copied ? (
         <>
           <Check className="h-3.5 w-3.5 text-[#34D399]" />
-          <span className="text-[#34D399]">Copied</span>
+          <span className="text-[#34D399]">{t.common.copied}</span>
         </>
       ) : (
         <>
           <Copy className="h-3.5 w-3.5" />
-          <span>{label}</span>
+          <span>{label ?? t.common.copy}</span>
         </>
       )}
     </Button>
+  );
+}
+
+export function LangToggle({ className = '' }: { className?: string }) {
+  const { lang, setLang, t } = useI18n();
+
+  return (
+    <div
+      className={`inline-flex items-center rounded-lg border border-[#22283A] bg-[#0B0D14] p-0.5 font-mono text-[11px] ${className}`}
+      role="group"
+      aria-label={t.common.language}
+    >
+      <button
+        type="button"
+        onClick={() => setLang('en')}
+        aria-pressed={lang === 'en'}
+        className={`rounded-md px-2 py-0.5 font-semibold transition-colors ${
+          lang === 'en'
+            ? 'bg-[#181D2B] text-[#38BDF8]'
+            : 'text-slate-400 hover:text-slate-200'
+        }`}
+      >
+        EN
+      </button>
+      <span className="px-0.5 text-slate-600 select-none">|</span>
+      <button
+        type="button"
+        onClick={() => setLang('ru')}
+        aria-pressed={lang === 'ru'}
+        className={`rounded-md px-2 py-0.5 font-semibold transition-colors ${
+          lang === 'ru'
+            ? 'bg-[#181D2B] text-[#F472B6]'
+            : 'text-slate-400 hover:text-slate-200'
+        }`}
+      >
+        RU
+      </button>
+    </div>
   );
 }
 

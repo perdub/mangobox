@@ -12,7 +12,8 @@ import {
   Webhook,
 } from 'lucide-react';
 import { api, ApiError } from '../api';
-import { TOKEN_PRESETS, type PresetKey, type TokenPresetConfig } from '../presets';
+import { useI18n } from '../i18n';
+import { getTokenPresets, type PresetKey, type TokenPresetConfig } from '../presets';
 import type {
   BotPublicDto,
   CreatedTokenDto,
@@ -95,28 +96,28 @@ function fromPreset(preset: TokenPresetConfig, botId: number | ''): TokenFormSta
   };
 }
 
-function fromToken(t: TokenPublicDto): TokenFormState {
+function fromToken(tk: TokenPublicDto): TokenFormState {
   return {
-    bot_id: t.bot_id,
-    name: t.name,
-    allow_methods: t.allow_methods.join(', '),
-    deny_methods: t.deny_methods.join(', '),
-    allowed_chat_ids: t.allowed_chat_ids.join(', '),
-    allow_file_download: t.allow_file_download,
-    rate_limit_rps: t.rate_limit_rps,
-    rate_limit_burst: t.rate_limit_burst,
-    allow_updates: t.allow_updates,
-    update_mode: t.update_mode,
-    routing_group: t.routing_group,
-    filter_update_types: t.filter_update_types.join(', '),
-    filter_chat_ids: t.filter_chat_ids.join(', '),
-    filter_user_ids: t.filter_user_ids.join(', '),
-    filter_command_prefixes: t.filter_command_prefixes.join(', '),
-    filter_callback_prefixes: t.filter_callback_prefixes.join(', '),
-    virtual_webhook_url: t.virtual_webhook_url,
+    bot_id: tk.bot_id,
+    name: tk.name,
+    allow_methods: tk.allow_methods.join(', '),
+    deny_methods: tk.deny_methods.join(', '),
+    allowed_chat_ids: tk.allowed_chat_ids.join(', '),
+    allow_file_download: tk.allow_file_download,
+    rate_limit_rps: tk.rate_limit_rps,
+    rate_limit_burst: tk.rate_limit_burst,
+    allow_updates: tk.allow_updates,
+    update_mode: tk.update_mode,
+    routing_group: tk.routing_group,
+    filter_update_types: tk.filter_update_types.join(', '),
+    filter_chat_ids: tk.filter_chat_ids.join(', '),
+    filter_user_ids: tk.filter_user_ids.join(', '),
+    filter_command_prefixes: tk.filter_command_prefixes.join(', '),
+    filter_callback_prefixes: tk.filter_callback_prefixes.join(', '),
+    virtual_webhook_url: tk.virtual_webhook_url,
     virtual_webhook_secret: '',
-    virtual_webhook_allowed_updates: t.virtual_webhook_allowed_updates.join(', '),
-    enabled: t.enabled,
+    virtual_webhook_allowed_updates: tk.virtual_webhook_allowed_updates.join(', '),
+    enabled: tk.enabled,
   };
 }
 
@@ -133,11 +134,14 @@ export function TokensTab({
   onReload: () => Promise<void>;
   onNotify: (msg: string, tone?: 'success' | 'danger') => void;
 }) {
+  const { lang, t } = useI18n();
+  const presets = getTokenPresets(lang);
+
   const [botFilter, setBotFilter] = useState<string>('');
   const [createOpen, setCreateOpen] = useState(false);
   const [presetKey, setPresetKey] = useState<PresetKey>('main_full');
   const [form, setForm] = useState<TokenFormState>(() =>
-    fromPreset(TOKEN_PRESETS[0], bots[0]?.id ?? ''),
+    fromPreset(presets[0], bots[0]?.id ?? ''),
   );
   const [editingToken, setEditingToken] = useState<TokenPublicDto | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<TokenPublicDto | null>(null);
@@ -150,12 +154,12 @@ export function TokensTab({
 
   const botMap = new Map(bots.map((b) => [b.id, b]));
   const visibleTokens = botFilter
-    ? tokens.filter((t) => t.bot_id === Number(botFilter))
+    ? tokens.filter((tk) => tk.bot_id === Number(botFilter))
     : tokens;
 
   function openCreate() {
     const defaultBotId = botFilter ? Number(botFilter) : (bots[0]?.id ?? '');
-    const initialPreset = TOKEN_PRESETS[0];
+    const initialPreset = presets[0];
     setPresetKey(initialPreset.key);
     setForm(fromPreset(initialPreset, defaultBotId));
     setCreateOpen(true);
@@ -163,19 +167,19 @@ export function TokensTab({
 
   function applyPreset(key: PresetKey) {
     setPresetKey(key);
-    const preset = TOKEN_PRESETS.find((p) => p.key === key) ?? TOKEN_PRESETS[0];
+    const preset = presets.find((p) => p.key === key) ?? presets[0];
     setForm((prev) => fromPreset(preset, prev.bot_id || (bots[0]?.id ?? '')));
   }
 
-  function openEdit(t: TokenPublicDto) {
-    setEditingToken(t);
-    setForm(fromToken(t));
+  function openEdit(tk: TokenPublicDto) {
+    setEditingToken(tk);
+    setForm(fromToken(tk));
   }
 
   async function handleCreateSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (form.bot_id === '') {
-      onNotify('Select a bot first.', 'danger');
+      onNotify(t.tokens.toasts.selectBotFirst, 'danger');
       return;
     }
     setSubmitting(true);
@@ -203,7 +207,7 @@ export function TokensTab({
       setRevealState({ dto, mode: 'create' });
       await onReload();
     } catch (err) {
-      onNotify(err instanceof ApiError ? err.message : 'Failed to create token.', 'danger');
+      onNotify(err instanceof ApiError ? err.message : t.tokens.toasts.createFailed, 'danger');
     } finally {
       setSubmitting(false);
     }
@@ -241,36 +245,36 @@ export function TokensTab({
       }
       await api.updateToken(editingToken.id, patch);
       setEditingToken(null);
-      onNotify('Virtual token updated.');
+      onNotify(t.tokens.toasts.updated);
       await onReload();
     } catch (err) {
-      onNotify(err instanceof ApiError ? err.message : 'Update failed.', 'danger');
+      onNotify(err instanceof ApiError ? err.message : t.tokens.toasts.updateFailed, 'danger');
     } finally {
       setSubmitting(false);
     }
   }
 
-  async function handleToggle(t: TokenPublicDto) {
-    setBusyId(t.id);
+  async function handleToggle(tk: TokenPublicDto) {
+    setBusyId(tk.id);
     try {
-      await api.updateToken(t.id, { enabled: !t.enabled });
-      onNotify(`${t.name} ${t.enabled ? 'disabled' : 'enabled'}.`);
+      await api.updateToken(tk.id, { enabled: !tk.enabled });
+      onNotify(t.tokens.toasts.toggled(tk.name, tk.enabled));
       await onReload();
     } catch (err) {
-      onNotify(err instanceof ApiError ? err.message : 'Toggle failed.', 'danger');
+      onNotify(err instanceof ApiError ? err.message : t.tokens.toasts.toggleFailed, 'danger');
     } finally {
       setBusyId(null);
     }
   }
 
-  async function handleRotate(t: TokenPublicDto) {
-    setBusyId(t.id);
+  async function handleRotate(tk: TokenPublicDto) {
+    setBusyId(tk.id);
     try {
-      const dto = await api.rotateToken(t.id);
+      const dto = await api.rotateToken(tk.id);
       setRevealState({ dto, mode: 'rotate' });
       await onReload();
     } catch (err) {
-      onNotify(err instanceof ApiError ? err.message : 'Rotate failed.', 'danger');
+      onNotify(err instanceof ApiError ? err.message : t.tokens.toasts.rotateFailed, 'danger');
     } finally {
       setBusyId(null);
     }
@@ -282,36 +286,34 @@ export function TokensTab({
     try {
       await api.deleteToken(deleteTarget.id);
       setDeleteTarget(null);
-      onNotify('Virtual token deleted.');
+      onNotify(t.tokens.toasts.deleted);
       await onReload();
     } catch (err) {
-      onNotify(err instanceof ApiError ? err.message : 'Delete failed.', 'danger');
+      onNotify(err instanceof ApiError ? err.message : t.tokens.toasts.deleteFailed, 'danger');
     } finally {
       setSubmitting(false);
     }
   }
 
-  const activePreset = TOKEN_PRESETS.find((p) => p.key === presetKey);
+  const activePreset = presets.find((p) => p.key === presetKey);
 
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-lg font-semibold text-white">Virtual Tokens &amp; Routing</h2>
-          <p className="text-xs text-slate-400">
-            Per-service RBAC, rate limits, update routing modes, and virtual webhook status
-          </p>
+          <h2 className="text-lg font-semibold text-white">{t.tokens.title}</h2>
+          <p className="text-xs text-slate-400">{t.tokens.subtitle}</p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
           <div className="w-52">
             <Select
-              aria-label="Filter tokens by bot"
+              aria-label={t.tokens.filterByBotAria}
               value={botFilter}
               onChange={(e) => setBotFilter(e.target.value)}
               className="py-1.5 text-xs"
             >
-              <option value="">All Bots ({tokens.length})</option>
+              <option value="">{t.tokens.allBots(tokens.length)}</option>
               {bots.map((b) => (
                 <option key={b.id} value={b.id}>
                   #{b.id} {b.name}
@@ -327,7 +329,7 @@ export function TokensTab({
             onClick={openCreate}
           >
             <Plus className="h-4 w-4" />
-            Create Virtual Token
+            {t.tokens.createButton}
           </Button>
         </div>
       </div>
@@ -335,59 +337,57 @@ export function TokensTab({
       {bots.length === 0 ? (
         <EmptyState
           icon={<KeyRound className="h-6 w-6 text-[#F472B6]" />}
-          title="Add a Bot first"
-          description="Virtual Tokens belong to a Telegram Bot. Add a bot in the Bots tab before creating tokens."
+          title={t.tokens.noBotsTitle}
+          description={t.tokens.noBotsDesc}
         />
       ) : visibleTokens.length === 0 ? (
         <EmptyState
           icon={<KeyRound className="h-6 w-6 text-[#F472B6]" />}
-          title="No virtual tokens yet"
-          description="Create scoped Virtual Tokens using presets for main bots, sticky_chat workers, dev laptops, or alerts."
+          title={t.tokens.emptyTitle}
+          description={t.tokens.emptyDesc}
           action={
             <Button variant="primary" size="sm" onClick={openCreate}>
               <Plus className="h-4 w-4" />
-              Create Virtual Token
+              {t.tokens.createButton}
             </Button>
           }
         />
       ) : (
         <div className="grid grid-cols-1 gap-4">
-          {visibleTokens.map((t) => {
-            const bot = botMap.get(t.bot_id);
-            const busy = busyId === t.id;
+          {visibleTokens.map((tk) => {
+            const bot = botMap.get(tk.bot_id);
+            const busy = busyId === tk.id;
             const hasFilters =
-              t.filter_update_types.length > 0 ||
-              t.filter_chat_ids.length > 0 ||
-              t.filter_user_ids.length > 0 ||
-              t.filter_command_prefixes.length > 0 ||
-              t.filter_callback_prefixes.length > 0;
+              tk.filter_update_types.length > 0 ||
+              tk.filter_chat_ids.length > 0 ||
+              tk.filter_user_ids.length > 0 ||
+              tk.filter_command_prefixes.length > 0 ||
+              tk.filter_callback_prefixes.length > 0;
 
             return (
-              <Card key={t.id} className="p-4">
+              <Card key={tk.id} className="p-4">
                 <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
                   <div className="space-y-3 min-w-0 flex-1">
                     {/* Header Row */}
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-mono text-xs text-slate-500">#{t.id}</span>
-                      <h3 className="text-sm font-semibold text-white">{t.name}</h3>
+                      <span className="font-mono text-xs text-slate-500">#{tk.id}</span>
+                      <h3 className="text-sm font-semibold text-white">{tk.name}</h3>
                       <code className="rounded border border-[#22283A] bg-[#0B0D14] px-1.5 py-0.5 font-mono text-[11px] text-slate-300">
-                        {t.token_prefix}…
+                        {tk.token_prefix}…
                       </code>
-                      <Badge tone={t.enabled ? 'success' : 'danger'}>
-                        {t.enabled ? 'Enabled' : 'Disabled'}
+                      <Badge tone={tk.enabled ? 'success' : 'danger'}>
+                        {tk.enabled ? t.common.enabled : t.common.disabled}
                       </Badge>
-                      <Badge tone={updateModeTone(t.update_mode)}>
-                        {t.update_mode}
-                      </Badge>
-                      {t.routing_group && (
-                        <Badge tone="neutral">group: {t.routing_group}</Badge>
+                      <Badge tone={updateModeTone(tk.update_mode)}>{tk.update_mode}</Badge>
+                      {tk.routing_group && (
+                        <Badge tone="neutral">
+                          {t.tokens.groupPrefix} {tk.routing_group}
+                        </Badge>
                       )}
                       {bot && (
                         <span className="text-xs text-slate-400">
-                          Bot:{' '}
-                          <span className="font-medium text-[#38BDF8]">
-                            {bot.name}
-                          </span>
+                          {t.tokens.botPrefix}{' '}
+                          <span className="font-medium text-[#38BDF8]">{bot.name}</span>
                         </span>
                       )}
                     </div>
@@ -398,43 +398,41 @@ export function TokensTab({
                       <div className="rounded-lg border border-[#22283A] bg-[#0B0D14] p-2.5 space-y-1">
                         <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
                           <Shield className="h-3 w-3 text-[#34D399]" />
-                          RBAC &amp; Rate Limit
+                          {t.tokens.rbacTitle}
                         </div>
                         <div className="text-slate-300">
-                          Allow:{' '}
+                          {t.tokens.allowLabel}{' '}
                           <code className="font-mono text-[11px] text-[#34D399]">
-                            {t.allow_methods.length ? t.allow_methods.join(', ') : 'none'}
+                            {tk.allow_methods.length ? tk.allow_methods.join(', ') : t.common.none}
                           </code>
                         </div>
-                        {t.deny_methods.length > 0 && (
+                        {tk.deny_methods.length > 0 && (
                           <div className="text-slate-300">
-                            Deny:{' '}
+                            {t.tokens.denyLabel}{' '}
                             <code className="font-mono text-[11px] text-[#FB7185]">
-                              {t.deny_methods.join(', ')}
+                              {tk.deny_methods.join(', ')}
                             </code>
                           </div>
                         )}
-                        {t.allowed_chat_ids.length > 0 && (
+                        {tk.allowed_chat_ids.length > 0 && (
                           <div className="text-slate-300">
-                            Chats:{' '}
+                            {t.tokens.chatsLabel}{' '}
                             <code className="font-mono text-[11px] text-slate-200">
-                              {t.allowed_chat_ids.join(', ')}
+                              {tk.allowed_chat_ids.join(', ')}
                             </code>
                           </div>
                         )}
                         <div className="flex flex-wrap items-center gap-2 pt-0.5 text-[11px] text-slate-400 tabular-nums">
-                          <span>
-                            {t.rate_limit_rps} rps / {t.rate_limit_burst} burst
-                          </span>
+                          <span>{t.tokens.rateStats(tk.rate_limit_rps, tk.rate_limit_burst)}</span>
                           <span>•</span>
                           <span>
-                            files:{' '}
+                            {t.tokens.filesLabel}{' '}
                             <strong
                               className={
-                                t.allow_file_download ? 'text-[#34D399]' : 'text-slate-500'
+                                tk.allow_file_download ? 'text-[#34D399]' : 'text-slate-500'
                               }
                             >
-                              {t.allow_file_download ? 'yes' : 'no'}
+                              {tk.allow_file_download ? t.common.yes : t.common.no}
                             </strong>
                           </span>
                         </div>
@@ -444,28 +442,40 @@ export function TokensTab({
                       <div className="rounded-lg border border-[#22283A] bg-[#0B0D14] p-2.5 space-y-1">
                         <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
                           <Filter className="h-3 w-3 text-[#F59E0B]" />
-                          Update Filters
+                          {t.tokens.filtersTitle}
                         </div>
-                        {!t.allow_updates ? (
-                          <div className="text-slate-500">Updates disabled (send-only)</div>
+                        {!tk.allow_updates ? (
+                          <div className="text-slate-500">{t.tokens.updatesDisabled}</div>
                         ) : !hasFilters ? (
-                          <div className="text-slate-400">All update types &amp; chats</div>
+                          <div className="text-slate-400">{t.tokens.allUpdatesAndChats}</div>
                         ) : (
                           <div className="space-y-0.5 text-[11px] text-slate-300 font-mono">
-                            {t.filter_update_types.length > 0 && (
-                              <div>types: {t.filter_update_types.join(', ')}</div>
+                            {tk.filter_update_types.length > 0 && (
+                              <div>
+                                {t.tokens.filterTypesPrefix} {tk.filter_update_types.join(', ')}
+                              </div>
                             )}
-                            {t.filter_chat_ids.length > 0 && (
-                              <div>chats: {t.filter_chat_ids.join(', ')}</div>
+                            {tk.filter_chat_ids.length > 0 && (
+                              <div>
+                                {t.tokens.filterChatsPrefix} {tk.filter_chat_ids.join(', ')}
+                              </div>
                             )}
-                            {t.filter_user_ids.length > 0 && (
-                              <div>users: {t.filter_user_ids.join(', ')}</div>
+                            {tk.filter_user_ids.length > 0 && (
+                              <div>
+                                {t.tokens.filterUsersPrefix} {tk.filter_user_ids.join(', ')}
+                              </div>
                             )}
-                            {t.filter_command_prefixes.length > 0 && (
-                              <div>cmds: {t.filter_command_prefixes.join(', ')}</div>
+                            {tk.filter_command_prefixes.length > 0 && (
+                              <div>
+                                {t.tokens.filterCmdsPrefix}{' '}
+                                {tk.filter_command_prefixes.join(', ')}
+                              </div>
                             )}
-                            {t.filter_callback_prefixes.length > 0 && (
-                              <div>cb: {t.filter_callback_prefixes.join(', ')}</div>
+                            {tk.filter_callback_prefixes.length > 0 && (
+                              <div>
+                                {t.tokens.filterCbPrefix}{' '}
+                                {tk.filter_callback_prefixes.join(', ')}
+                              </div>
                             )}
                           </div>
                         )}
@@ -476,43 +486,48 @@ export function TokensTab({
                         <div className="flex items-center justify-between gap-2">
                           <span className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
                             <Webhook className="h-3 w-3 text-[#F472B6]" />
-                            Delivery &amp; Queue
+                            {t.tokens.deliveryTitle}
                           </span>
-                          <Badge tone={t.pending_update_count > 0 ? 'mango' : 'neutral'}>
-                            queue: {t.pending_update_count}
+                          <Badge tone={tk.pending_update_count > 0 ? 'mango' : 'neutral'}>
+                            {t.tokens.queuePrefix} {tk.pending_update_count}
                           </Badge>
                         </div>
-                        {t.virtual_webhook_url ? (
+                        {tk.virtual_webhook_url ? (
                           <div className="space-y-0.5">
                             <div className="truncate font-mono text-[11px] text-[#38BDF8]">
-                              {t.virtual_webhook_url}
+                              {tk.virtual_webhook_url}
                             </div>
                             <div className="text-[11px] text-slate-400">
-                              secret: {t.virtual_webhook_has_secret ? 'configured' : 'none'}
+                              {t.tokens.secretLabel}{' '}
+                              {tk.virtual_webhook_has_secret
+                                ? t.tokens.secretConfigured
+                                : t.common.none}
                             </div>
                           </div>
                         ) : (
                           <div className="text-[11px] text-slate-400">
-                            Mode: Virtual <code className="font-mono">getUpdates</code> polling
+                            {t.tokens.pollingModeBefore}{' '}
+                            <code className="font-mono">getUpdates</code>{' '}
+                            {t.tokens.pollingModeAfter}
                           </div>
                         )}
                         <div className="text-[11px] text-slate-500">
-                          Last used: {formatTimestamp(t.last_used_at)}
+                          {t.tokens.lastUsed} {formatTimestamp(tk.last_used_at, lang)}
                         </div>
                       </div>
                     </div>
 
-                    {t.last_webhook_error && (
+                    {tk.last_webhook_error && (
                       <div className="flex items-start gap-2 rounded-lg border border-[#FB7185]/35 bg-[#FB7185]/10 px-3 py-2 text-xs text-[#FB7185]">
                         <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                         <div className="min-w-0">
-                          <span className="font-semibold">Webhook error</span>{' '}
-                          {t.last_webhook_error_at && (
+                          <span className="font-semibold">{t.tokens.webhookError}</span>{' '}
+                          {tk.last_webhook_error_at && (
                             <span className="text-[11px] opacity-80">
-                              ({formatTimestamp(t.last_webhook_error_at)})
+                              ({formatTimestamp(tk.last_webhook_error_at, lang)})
                             </span>
                           )}
-                          : <span className="font-mono break-all">{t.last_webhook_error}</span>
+                          : <span className="font-mono break-all">{tk.last_webhook_error}</span>
                         </div>
                       </div>
                     )}
@@ -521,27 +536,27 @@ export function TokensTab({
                   {/* Actions */}
                   <div className="flex flex-wrap items-center gap-2 lg:flex-col lg:items-end">
                     <div className="flex flex-wrap gap-2">
-                      <Button size="sm" disabled={busy} onClick={() => handleToggle(t)}>
-                        {t.enabled ? 'Disable' : 'Enable'}
+                      <Button size="sm" disabled={busy} onClick={() => handleToggle(tk)}>
+                        {tk.enabled ? t.common.disable : t.common.enable}
                       </Button>
-                      <Button size="sm" disabled={busy} onClick={() => openEdit(t)}>
+                      <Button size="sm" disabled={busy} onClick={() => openEdit(tk)}>
                         <Edit3 className="h-3.5 w-3.5" />
-                        Edit
+                        {t.common.edit}
                       </Button>
                       <Button
                         size="sm"
                         disabled={busy}
-                        onClick={() => handleRotate(t)}
-                        title="Generate a new plain_token and invalidate the old one"
+                        onClick={() => handleRotate(tk)}
+                        title={t.tokens.rotateTitle}
                       >
                         <RotateCw className="h-3.5 w-3.5 text-[#F59E0B]" />
-                        Rotate
+                        {t.tokens.rotate}
                       </Button>
                       <Button
                         size="sm"
                         variant="danger"
                         disabled={busy}
-                        onClick={() => setDeleteTarget(t)}
+                        onClick={() => setDeleteTarget(tk)}
                       >
                         <Trash2 className="h-3.5 w-3.5" />
                       </Button>
@@ -559,15 +574,17 @@ export function TokensTab({
         open={createOpen}
         onClose={() => setCreateOpen(false)}
         maxWidth="max-w-3xl"
-        title="Create Virtual Token"
-        subtitle="Start from a curated preset or customize RBAC, rate limits, and update routing."
+        title={t.tokens.createModalTitle}
+        subtitle={t.tokens.createModalSubtitle}
       >
         <form onSubmit={handleCreateSubmit} className="space-y-5">
           {/* Preset Picker */}
           <div className="space-y-2">
-            <span className="block text-xs font-medium text-slate-300">Preset</span>
+            <span className="block text-xs font-medium text-slate-300">
+              {t.tokens.presetLabel}
+            </span>
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
-              {TOKEN_PRESETS.map((p) => {
+              {presets.map((p) => {
                 const selected = presetKey === p.key;
                 return (
                   <button
@@ -606,16 +623,16 @@ export function TokensTab({
 
           <div className="flex justify-end gap-2 border-t border-[#22283A] pt-4">
             <Button type="button" onClick={() => setCreateOpen(false)}>
-              Cancel
+              {t.common.cancel}
             </Button>
             <Button type="submit" variant="primary" disabled={submitting}>
               {submitting ? (
                 <>
                   <RefreshCw className="h-3.5 w-3.5 animate-spin" />
-                  Creating…
+                  {t.tokens.creating}
                 </>
               ) : (
-                'Create Token'
+                t.tokens.createSubmit
               )}
             </Button>
           </div>
@@ -627,7 +644,7 @@ export function TokensTab({
         open={Boolean(editingToken)}
         onClose={() => setEditingToken(null)}
         maxWidth="max-w-3xl"
-        title={`Edit Virtual Token: ${editingToken?.name ?? ''}`}
+        title={t.tokens.editModalTitle(editingToken?.name ?? '')}
       >
         <form onSubmit={handleEditSubmit} className="space-y-5">
           <TokenFormFields
@@ -639,10 +656,10 @@ export function TokensTab({
 
           <div className="flex justify-end gap-2 border-t border-[#22283A] pt-4">
             <Button type="button" onClick={() => setEditingToken(null)}>
-              Cancel
+              {t.common.cancel}
             </Button>
             <Button type="submit" variant="primary" disabled={submitting}>
-              {submitting ? 'Saving…' : 'Save Changes'}
+              {submitting ? t.common.saving : t.common.saveChanges}
             </Button>
           </div>
         </form>
@@ -652,17 +669,19 @@ export function TokensTab({
       <Modal
         open={Boolean(deleteTarget)}
         onClose={() => setDeleteTarget(null)}
-        title="Delete Virtual Token"
+        title={t.tokens.deleteModalTitle}
       >
         <div className="space-y-4">
           <p className="text-sm text-slate-300">
-            Delete virtual token <strong className="text-white">{deleteTarget?.name}</strong> (
-            <code className="font-mono text-xs">{deleteTarget?.token_prefix}…</code>)? Any
-            client using this token will immediately receive 401 errors.
+            {t.tokens.deleteConfirmBefore}{' '}
+            <strong className="text-white">{deleteTarget?.name}</strong>{' '}
+            {t.tokens.deleteConfirmMid}
+            <code className="font-mono text-xs">{deleteTarget?.token_prefix}…</code>
+            {t.tokens.deleteConfirmAfter}
           </p>
           <div className="flex justify-end gap-2">
             <Button type="button" onClick={() => setDeleteTarget(null)}>
-              Cancel
+              {t.common.cancel}
             </Button>
             <Button
               type="button"
@@ -670,7 +689,7 @@ export function TokensTab({
               disabled={submitting}
               onClick={handleDelete}
             >
-              {submitting ? 'Deleting…' : 'Delete Token'}
+              {submitting ? t.tokens.deleting : t.tokens.deleteSubmit}
             </Button>
           </div>
         </div>
@@ -698,10 +717,12 @@ function TokenFormFields({
   bots: BotPublicDto[];
   isEdit: boolean;
 }) {
+  const { t } = useI18n();
+
   return (
     <div className="space-y-4">
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-        <Field label="Target Bot">
+        <Field label={t.tokens.form.targetBot}>
           <Select
             value={form.bot_id}
             disabled={isEdit}
@@ -721,7 +742,7 @@ function TokenFormFields({
           </Select>
         </Field>
 
-        <Field label="Token Name">
+        <Field label={t.tokens.form.tokenName}>
           <Input
             value={form.name}
             onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
@@ -734,19 +755,22 @@ function TokenFormFields({
       {/* RBAC & Rate Limit */}
       <div className="rounded-lg border border-[#22283A] bg-[#0B0D14]/60 p-3.5 space-y-3">
         <div className="text-xs font-semibold uppercase tracking-wider text-[#34D399]">
-          Method RBAC &amp; Rate Limits
+          {t.tokens.form.rbacSection}
         </div>
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <Field label="Allow Methods (comma-separated)" hint="Use * for all methods">
+          <Field
+            label={t.tokens.form.allowMethods}
+            hint={t.tokens.form.allowMethodsHint}
+          >
             <Input
               value={form.allow_methods}
               onChange={(e) =>
                 setForm((f) => ({ ...f, allow_methods: e.target.value }))
               }
-              placeholder="*, or sendMessage, editMessageText"
+              placeholder={t.tokens.form.allowMethodsPlaceholder}
             />
           </Field>
-          <Field label="Deny Methods (comma-separated)">
+          <Field label={t.tokens.form.denyMethods}>
             <Input
               value={form.deny_methods}
               onChange={(e) =>
@@ -758,7 +782,10 @@ function TokenFormFields({
         </div>
 
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-          <Field label="Allowed Chat IDs (outbound)" hint="Empty = any chat">
+          <Field
+            label={t.tokens.form.allowedChatIds}
+            hint={t.tokens.form.allowedChatIdsHint}
+          >
             <Input
               value={form.allowed_chat_ids}
               onChange={(e) =>
@@ -767,7 +794,7 @@ function TokenFormFields({
               placeholder="-100123456, 987654"
             />
           </Field>
-          <Field label="Rate Limit (RPS)">
+          <Field label={t.tokens.form.rateLimitRps}>
             <Input
               type="number"
               min={1}
@@ -777,7 +804,7 @@ function TokenFormFields({
               }
             />
           </Field>
-          <Field label="Rate Limit Burst">
+          <Field label={t.tokens.form.rateLimitBurst}>
             <Input
               type="number"
               min={1}
@@ -799,7 +826,7 @@ function TokenFormFields({
               }
               className="accent-[#34D399]"
             />
-            Allow file downloads (/file/bot...)
+            {t.tokens.form.allowFileDownload}
           </label>
           <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
             <input
@@ -810,7 +837,7 @@ function TokenFormFields({
               }
               className="accent-[#34D399]"
             />
-            Token Enabled
+            {t.tokens.form.tokenEnabled}
           </label>
         </div>
       </div>
@@ -819,7 +846,7 @@ function TokenFormFields({
       <div className="rounded-lg border border-[#22283A] bg-[#0B0D14]/60 p-3.5 space-y-3">
         <div className="flex items-center justify-between">
           <span className="text-xs font-semibold uppercase tracking-wider text-[#38BDF8]">
-            Update Routing &amp; Filters
+            {t.tokens.form.routingSection}
           </span>
           <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
             <input
@@ -838,27 +865,27 @@ function TokenFormFields({
               }
               className="accent-[#38BDF8]"
             />
-            Receive Updates
+            {t.tokens.form.receiveUpdates}
           </label>
         </div>
 
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <Field label="Update Mode">
+          <Field label={t.tokens.form.updateMode}>
             <Select
               value={form.update_mode}
               onChange={(e) =>
                 setForm((f) => ({ ...f, update_mode: e.target.value as UpdateMode }))
               }
             >
-              <option value="fanout">fanout (every matching token gets a copy)</option>
-              <option value="sticky_chat">sticky_chat (consistent hash by chat_id)</option>
-              <option value="round_robin">round_robin (balance across group)</option>
-              <option value="none">none (send-only)</option>
+              <option value="fanout">{t.tokens.form.updateModes.fanout}</option>
+              <option value="sticky_chat">{t.tokens.form.updateModes.sticky_chat}</option>
+              <option value="round_robin">{t.tokens.form.updateModes.round_robin}</option>
+              <option value="none">{t.tokens.form.updateModes.none}</option>
             </Select>
           </Field>
           <Field
-            label="Routing Group"
-            hint="Tokens sharing a routing_group share round_robin / sticky_chat distribution"
+            label={t.tokens.form.routingGroup}
+            hint={t.tokens.form.routingGroupHint}
           >
             <Input
               value={form.routing_group}
@@ -871,7 +898,10 @@ function TokenFormFields({
         </div>
 
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <Field label="Filter Update Types" hint="e.g. message, callback_query">
+          <Field
+            label={t.tokens.form.filterUpdateTypes}
+            hint={t.tokens.form.filterUpdateTypesHint}
+          >
             <Input
               value={form.filter_update_types}
               onChange={(e) =>
@@ -880,7 +910,10 @@ function TokenFormFields({
               placeholder="message, callback_query"
             />
           </Field>
-          <Field label="Filter Chat IDs" hint="Comma-separated integers">
+          <Field
+            label={t.tokens.form.filterChatIds}
+            hint={t.tokens.form.filterChatIdsHint}
+          >
             <Input
               value={form.filter_chat_ids}
               onChange={(e) =>
@@ -889,7 +922,10 @@ function TokenFormFields({
               placeholder="-100123456"
             />
           </Field>
-          <Field label="Filter User IDs" hint="Comma-separated Telegram user IDs">
+          <Field
+            label={t.tokens.form.filterUserIds}
+            hint={t.tokens.form.filterUserIdsHint}
+          >
             <Input
               value={form.filter_user_ids}
               onChange={(e) =>
@@ -898,7 +934,10 @@ function TokenFormFields({
               placeholder="123456789"
             />
           </Field>
-          <Field label="Filter Command Prefixes" hint="e.g. /pay, /dev">
+          <Field
+            label={t.tokens.form.filterCommandPrefixes}
+            hint={t.tokens.form.filterCommandPrefixesHint}
+          >
             <Input
               value={form.filter_command_prefixes}
               onChange={(e) =>
@@ -907,7 +946,10 @@ function TokenFormFields({
               placeholder="/start, /help"
             />
           </Field>
-          <Field label="Filter Callback Prefixes" hint="e.g. pay:, order:">
+          <Field
+            label={t.tokens.form.filterCallbackPrefixes}
+            hint={t.tokens.form.filterCallbackPrefixesHint}
+          >
             <Input
               value={form.filter_callback_prefixes}
               onChange={(e) =>
@@ -923,10 +965,13 @@ function TokenFormFields({
       {isEdit && (
         <div className="rounded-lg border border-[#22283A] bg-[#0B0D14]/60 p-3.5 space-y-3">
           <div className="text-xs font-semibold uppercase tracking-wider text-[#F472B6]">
-            Virtual Webhook Override
+            {t.tokens.form.webhookSection}
           </div>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <Field label="Virtual Webhook URL" hint="Clear to switch back to getUpdates polling">
+            <Field
+              label={t.tokens.form.webhookUrl}
+              hint={t.tokens.form.webhookUrlHint}
+            >
               <Input
                 value={form.virtual_webhook_url}
                 onChange={(e) =>
@@ -935,18 +980,21 @@ function TokenFormFields({
                 placeholder="https://service.internal/tg/webhook"
               />
             </Field>
-            <Field label="Webhook Secret Token (optional)" hint="Leave blank to keep existing">
+            <Field
+              label={t.tokens.form.webhookSecret}
+              hint={t.tokens.form.webhookSecretHint}
+            >
               <Input
                 type="password"
                 value={form.virtual_webhook_secret}
                 onChange={(e) =>
                   setForm((f) => ({ ...f, virtual_webhook_secret: e.target.value }))
                 }
-                placeholder="Leave blank to keep unchanged"
+                placeholder={t.tokens.form.webhookSecretPlaceholder}
               />
             </Field>
           </div>
-          <Field label="Allowed Updates (comma-separated)">
+          <Field label={t.tokens.form.webhookAllowedUpdates}>
             <Input
               value={form.virtual_webhook_allowed_updates}
               onChange={(e) =>

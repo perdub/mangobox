@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { AlertTriangle, Code2, KeyRound } from 'lucide-react';
+import { useI18n } from '../i18n';
 import type { CreatedTokenDto } from '../types';
 import { resolveGatewayBaseUrl } from '../utils/format';
 import { Badge, Button, CopyButton, Modal } from './ui';
@@ -17,6 +18,7 @@ export function TokenRevealModal({
   mode: 'create' | 'rotate';
   onClose: () => void;
 }) {
+  const { t } = useI18n();
   const [sdk, setSdk] = useState<SdkTab>('aiogram');
 
   if (!created) return null;
@@ -73,16 +75,16 @@ const bot = new Bot("${token}", {
       maxWidth="max-w-2xl"
       title={
         mode === 'rotate'
-          ? `Virtual Token Rotated: ${created.token.name}`
-          : `Virtual Token Created: ${created.token.name}`
+          ? t.tokenReveal.rotatedTitle(created.token.name)
+          : t.tokenReveal.createdTitle(created.token.name)
       }
-      subtitle="Copy this token now — MangoBox stores only its SHA-256 hash and cannot display it again."
+      subtitle={t.tokenReveal.subtitle}
     >
       <div className="space-y-4">
         <div className="flex items-start gap-2.5 rounded-lg border border-[#F59E0B]/40 bg-[#F59E0B]/10 p-3 text-xs text-[#F59E0B]">
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
           <div>
-            <strong>One-time reveal:</strong> Save this token in your service secret store before closing this dialog.
+            <strong>{t.tokenReveal.warningLead}</strong> {t.tokenReveal.warningBody}
           </div>
         </div>
 
@@ -90,7 +92,7 @@ const bot = new Bot("${token}", {
           <div className="flex items-center justify-between text-xs text-slate-400">
             <span className="inline-flex items-center gap-1.5 font-medium text-slate-300">
               <KeyRound className="h-3.5 w-3.5 text-[#F472B6]" />
-              Virtual Token
+              {t.tokenReveal.virtualToken}
             </span>
             <Badge tone="pink">{created.token.update_mode}</Badge>
           </div>
@@ -98,7 +100,7 @@ const bot = new Bot("${token}", {
             <code className="break-all font-mono text-xs text-[#34D399] select-all">
               {token}
             </code>
-            <CopyButton value={token} label="Copy Token" />
+            <CopyButton value={token} label={t.tokenReveal.copyToken} />
           </div>
         </div>
 
@@ -106,7 +108,7 @@ const bot = new Bot("${token}", {
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-300">
               <Code2 className="h-3.5 w-3.5 text-[#38BDF8]" />
-              SDK Quickstart ({baseUrl})
+              {t.tokenReveal.sdkQuickstart(baseUrl)}
             </span>
             <div className="flex items-center gap-1 rounded-lg border border-[#22283A] bg-[#0B0D14] p-0.5">
               {(Object.keys(snippets) as SdkTab[]).map((k) => (
@@ -131,7 +133,7 @@ const bot = new Bot("${token}", {
               <span className="font-mono text-[10px] uppercase text-slate-500">
                 {activeSnippet.lang}
               </span>
-              <CopyButton value={activeSnippet.code} label="Copy Snippet" />
+              <CopyButton value={activeSnippet.code} label={t.tokenReveal.copySnippet} />
             </div>
             <pre className="overflow-x-auto p-3 font-mono text-xs leading-relaxed text-slate-200">
               {activeSnippet.code}
@@ -141,7 +143,7 @@ const bot = new Bot("${token}", {
 
         <div className="flex justify-end pt-1">
           <Button variant="primary" onClick={onClose}>
-            Done, I&apos;ve Saved the Token
+            {t.tokenReveal.doneButton}
           </Button>
         </div>
       </div>

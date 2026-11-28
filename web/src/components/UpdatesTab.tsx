@@ -7,6 +7,7 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { api, ApiError } from '../api';
+import { useI18n } from '../i18n';
 import type { BotPublicDto, RecentUpdateEntry, TokenPublicDto } from '../types';
 import { formatTimestamp } from '../utils/format';
 import {
@@ -28,6 +29,7 @@ export function UpdatesTab({
   tokens: TokenPublicDto[];
   onNotify: (msg: string, tone?: 'success' | 'danger') => void;
 }) {
+  const { lang, t } = useI18n();
   const [selectedBotId, setSelectedBotId] = useState<number | ''>(bots[0]?.id ?? '');
   const [updates, setUpdates] = useState<RecentUpdateEntry[]>([]);
   const [loading, setLoading] = useState(false);
@@ -43,8 +45,8 @@ export function UpdatesTab({
     }
   }, [bots, selectedBotId]);
 
-  const botTokens = tokens.filter((t) => t.bot_id === selectedBotId);
-  const tokenNameById = new Map(tokens.map((t) => [t.id, t.name]));
+  const botTokens = tokens.filter((tk) => tk.bot_id === selectedBotId);
+  const tokenNameById = new Map(tokens.map((tk) => [tk.id, tk.name]));
 
   async function fetchUpdates(silent = false) {
     if (selectedBotId === '') {
@@ -56,7 +58,7 @@ export function UpdatesTab({
       const list = await api.getUpdates(Number(selectedBotId));
       setUpdates(list);
     } catch (err) {
-      onNotify(err instanceof ApiError ? err.message : 'Failed to load updates.', 'danger');
+      onNotify(err instanceof ApiError ? err.message : t.updates.toasts.loadFailed, 'danger');
     } finally {
       if (!silent) setLoading(false);
     }
@@ -95,13 +97,13 @@ export function UpdatesTab({
         replayTarget.update_id,
         Number(replayTokenId),
       );
-      onNotify(
-        `Replayed update #${replayTarget.update_id} to ${tokenNameById.get(Number(replayTokenId)) ?? `token #${replayTokenId}`}.`,
-      );
+      const targetName =
+        tokenNameById.get(Number(replayTokenId)) ?? `#${replayTokenId}`;
+      onNotify(t.updates.toasts.replayed(replayTarget.update_id, targetName));
       setReplayTarget(null);
       await fetchUpdates(true);
     } catch (err) {
-      onNotify(err instanceof ApiError ? err.message : 'Replay failed.', 'danger');
+      onNotify(err instanceof ApiError ? err.message : t.updates.toasts.replayFailed, 'danger');
     } finally {
       setReplaying(false);
     }
@@ -111,23 +113,21 @@ export function UpdatesTab({
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-lg font-semibold text-white">Live Updates &amp; Replay</h2>
-          <p className="text-xs text-slate-400">
-            Inspect recent updates received by the gateway and replay any update to a Virtual Token
-          </p>
+          <h2 className="text-lg font-semibold text-white">{t.updates.title}</h2>
+          <p className="text-xs text-slate-400">{t.updates.subtitle}</p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
           <div className="w-52">
             <Select
-              aria-label="Select bot"
+              aria-label={t.updates.selectBotAria}
               value={selectedBotId}
               onChange={(e) =>
                 setSelectedBotId(e.target.value ? Number(e.target.value) : '')
               }
               className="py-1.5 text-xs"
             >
-              {bots.length === 0 && <option value="">No bots available</option>}
+              {bots.length === 0 && <option value="">{t.updates.noBots}</option>}
               {bots.map((b) => (
                 <option key={b.id} value={b.id}>
                   #{b.id} {b.name} {b.username ? `(@${b.username})` : ''}
@@ -143,7 +143,7 @@ export function UpdatesTab({
             disabled={selectedBotId === ''}
           >
             <RefreshCw className={`h-3.5 w-3.5 ${autoRefresh ? 'animate-spin' : ''}`} />
-            {autoRefresh ? 'Auto: ON (3s)' : 'Auto: OFF'}
+            {autoRefresh ? t.updates.autoOn : t.updates.autoOff}
           </Button>
 
           <Button
@@ -152,7 +152,7 @@ export function UpdatesTab({
             disabled={loading || selectedBotId === ''}
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
-            Refresh
+            {t.common.refresh}
           </Button>
         </div>
       </div>
@@ -160,14 +160,14 @@ export function UpdatesTab({
       {selectedBotId === '' ? (
         <EmptyState
           icon={<Inbox className="h-6 w-6 text-[#38BDF8]" />}
-          title="No bot selected"
-          description="Add a bot first in the Bots tab to inspect incoming updates."
+          title={t.updates.noBotTitle}
+          description={t.updates.noBotDesc}
         />
       ) : updates.length === 0 ? (
         <EmptyState
           icon={<Inbox className="h-6 w-6 text-[#38BDF8]" />}
-          title="No recent updates captured yet"
-          description="Incoming updates from managed_polling or managed_webhook will appear here in real time."
+          title={t.updates.emptyTitle}
+          description={t.updates.emptyDesc}
         />
       ) : (
         <div className="space-y-2.5">
@@ -181,7 +181,7 @@ export function UpdatesTab({
                       type="button"
                       onClick={() => toggleExpand(u.update_id)}
                       className="rounded p-1 text-slate-400 hover:bg-[#181D2B] hover:text-white"
-                      aria-label="Toggle raw JSON"
+                      aria-label={t.updates.toggleJsonAria}
                     >
                       {expanded ? (
                         <ChevronDown className="h-4 w-4" />
@@ -194,25 +194,25 @@ export function UpdatesTab({
                       #{u.update_id}
                     </span>
 
-                    <Badge tone="sky">{u.update_type || 'unknown'}</Badge>
+                    <Badge tone="sky">{u.update_type || t.updates.unknownType}</Badge>
 
                     {u.chat_id !== null && (
-                      <Badge tone="neutral">chat:{u.chat_id}</Badge>
+                      <Badge tone="neutral">{t.updates.chatTag(u.chat_id)}</Badge>
                     )}
                     {u.user_id !== null && (
-                      <Badge tone="neutral">user:{u.user_id}</Badge>
+                      <Badge tone="neutral">{t.updates.userTag(u.user_id)}</Badge>
                     )}
-                    {u.command && <Badge tone="mango">cmd: {u.command}</Badge>}
+                    {u.command && <Badge tone="mango">{t.updates.cmdTag(u.command)}</Badge>}
                     {u.callback_data && (
-                      <Badge tone="pink">cb: {u.callback_data}</Badge>
+                      <Badge tone="pink">{t.updates.cbTag(u.callback_data)}</Badge>
                     )}
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
                     <div className="flex flex-wrap items-center gap-1">
-                      <span className="text-[11px] text-slate-500">Delivered:</span>
+                      <span className="text-[11px] text-slate-500">{t.updates.delivered}</span>
                       {u.delivered_to_token_ids.length === 0 ? (
-                        <Badge tone="neutral">none</Badge>
+                        <Badge tone="neutral">{t.common.none}</Badge>
                       ) : (
                         u.delivered_to_token_ids.map((tid) => (
                           <Badge key={tid} tone="success">
@@ -223,7 +223,7 @@ export function UpdatesTab({
                     </div>
 
                     <span className="font-mono text-[11px] text-slate-500">
-                      {formatTimestamp(u.received_at)}
+                      {formatTimestamp(u.received_at, lang)}
                     </span>
 
                     <Button
@@ -232,7 +232,7 @@ export function UpdatesTab({
                       disabled={botTokens.length === 0}
                     >
                       <Play className="h-3 w-3 text-[#F59E0B]" />
-                      Replay
+                      {t.updates.replay}
                     </Button>
                   </div>
                 </div>
@@ -253,20 +253,20 @@ export function UpdatesTab({
       <Modal
         open={Boolean(replayTarget)}
         onClose={() => setReplayTarget(null)}
-        title={`Replay Update #${replayTarget?.update_id ?? ''}`}
-        subtitle="Re-dispatch this captured Telegram update directly to a selected Virtual Token."
+        title={t.updates.replayModalTitle(replayTarget?.update_id)}
+        subtitle={t.updates.replayModalSubtitle}
       >
         <div className="space-y-4">
-          <Field label="Target Virtual Token">
+          <Field label={t.updates.targetTokenLabel}>
             <Select
               value={replayTokenId}
               onChange={(e) =>
                 setReplayTokenId(e.target.value ? Number(e.target.value) : '')
               }
             >
-              {botTokens.map((t) => (
-                <option key={t.id} value={t.id}>
-                  #{t.id} {t.name} ({t.update_mode})
+              {botTokens.map((tk) => (
+                <option key={tk.id} value={tk.id}>
+                  #{tk.id} {tk.name} ({tk.update_mode})
                 </option>
               ))}
             </Select>
@@ -274,7 +274,7 @@ export function UpdatesTab({
 
           <div className="flex justify-end gap-2">
             <Button type="button" onClick={() => setReplayTarget(null)}>
-              Cancel
+              {t.common.cancel}
             </Button>
             <Button
               type="button"
@@ -283,7 +283,7 @@ export function UpdatesTab({
               onClick={handleReplay}
             >
               <Play className="h-3.5 w-3.5" />
-              {replaying ? 'Replaying…' : 'Replay Update'}
+              {replaying ? t.updates.replaying : t.updates.replaySubmit}
             </Button>
           </div>
         </div>

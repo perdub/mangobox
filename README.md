@@ -1,5 +1,7 @@
 # MangoBox
 
+**English** | **[Русский](README.ru.md)**
+
 **Self-hosted Telegram Bot API Gateway, Ingress & Multi-Instance Update Router.**
 
 MangoBox sits between your bot applications and Telegram by wrapping the official Local [`telegram-bot-api`](https://core.telegram.org/bots/api#using-a-local-bot-api-server) server inside a single hardened Rust container. Your bot services never see real Telegram bot tokens — instead, they authenticate with scoped **virtual tokens** (`<tg_bot_id>:vt_<random>`) that work as drop-in replacements in `aiogram`, `python-telegram-bot`, `grammY`, and `Telegraf`.
