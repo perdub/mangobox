@@ -196,9 +196,10 @@ async fn handle_bot_api(
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .map(ToOwned::to_owned);
+    let content_length = req.headers().get(header::CONTENT_LENGTH).cloned();
     let http_method = req.method().clone();
-    let has_body_headers = req.headers().contains_key(header::CONTENT_LENGTH)
-        || req.headers().contains_key(header::TRANSFER_ENCODING);
+    let has_body_headers =
+        content_length.is_some() || req.headers().contains_key(header::TRANSFER_ENCODING);
 
     let max_multipart_bytes = state
         .app
@@ -211,10 +212,9 @@ async fn handle_bot_api(
     let mut body_opt = Some(req.into_body());
 
     if !token.allowed_chat_ids.is_empty() {
-        let req_body = body_opt.take().expect("body present");
-        let bytes = match to_bytes(req_body, max_multipart_bytes).await {
-            Ok(b) => b,
-            Err(_) => {
+        // Check query string first so large (>10MB) uploads with ?chat_id=... stream unbuffered.
+        if let Some(qid) = policy::extract_chat_id_from_query(query.as_deref()) {
+            if let Err(reason) = policy::check_chat_id_allowed(&token, &method, Some(qid)) {
                 state
                     .app
                     .metrics
@@ -226,29 +226,83 @@ async fn handle_bot_api(
                         bot_id: Some(bot.id),
                         virtual_token_id: Some(token.id),
                         method,
-                        status_code: StatusCode::PAYLOAD_TOO_LARGE.as_u16(),
+                        status_code: StatusCode::FORBIDDEN.as_u16(),
                         decision: "denied".to_string(),
                         duration_ms: elapsed_ms(started),
-                        detail: "Request body exceeds chat_id inspection limit".to_string(),
+                        detail: reason.clone(),
                     },
                 );
                 return tg_error_response(
-                    StatusCode::PAYLOAD_TOO_LARGE,
-                    "Request Entity Too Large",
+                    StatusCode::FORBIDDEN,
+                    format!("Forbidden: {reason}"),
                     None,
                 );
             }
-        };
+        } else if policy::method_requires_chat_id(&method) || has_body_headers {
+            let req_body = body_opt.take().expect("body present");
+            let bytes = match to_bytes(req_body, max_multipart_bytes).await {
+                Ok(b) => b,
+                Err(_) => {
+                    state
+                        .app
+                        .metrics
+                        .requests_denied
+                        .fetch_add(1, Ordering::Relaxed);
+                    record_audit(
+                        &state.app,
+                        NewAuditLog {
+                            bot_id: Some(bot.id),
+                            virtual_token_id: Some(token.id),
+                            method,
+                            status_code: StatusCode::PAYLOAD_TOO_LARGE.as_u16(),
+                            decision: "denied".to_string(),
+                            duration_ms: elapsed_ms(started),
+                            detail: "Request body exceeds chat_id inspection limit".to_string(),
+                        },
+                    );
+                    return tg_error_response(
+                        StatusCode::PAYLOAD_TOO_LARGE,
+                        "Request Entity Too Large",
+                        None,
+                    );
+                }
+            };
 
-        let chat_id = policy::extract_chat_id(
-            query.as_deref(),
-            content_type.as_deref(),
-            &bytes,
-            max_multipart_bytes,
-        )
-        .await;
+            let chat_id = policy::extract_chat_id(
+                query.as_deref(),
+                content_type.as_deref(),
+                &bytes,
+                max_multipart_bytes,
+            )
+            .await;
 
-        if let Err(reason) = policy::check_chat_id_allowed(&token, chat_id) {
+            if let Err(reason) = policy::check_chat_id_allowed(&token, &method, chat_id) {
+                state
+                    .app
+                    .metrics
+                    .requests_denied
+                    .fetch_add(1, Ordering::Relaxed);
+                record_audit(
+                    &state.app,
+                    NewAuditLog {
+                        bot_id: Some(bot.id),
+                        virtual_token_id: Some(token.id),
+                        method,
+                        status_code: StatusCode::FORBIDDEN.as_u16(),
+                        decision: "denied".to_string(),
+                        duration_ms: elapsed_ms(started),
+                        detail: reason.clone(),
+                    },
+                );
+                return tg_error_response(
+                    StatusCode::FORBIDDEN,
+                    format!("Forbidden: {reason}"),
+                    None,
+                );
+            }
+
+            buffered_body = Some(bytes);
+        } else if let Err(reason) = policy::check_chat_id_allowed(&token, &method, None) {
             state
                 .app
                 .metrics
@@ -268,8 +322,6 @@ async fn handle_bot_api(
             );
             return tg_error_response(StatusCode::FORBIDDEN, format!("Forbidden: {reason}"), None);
         }
-
-        buffered_body = Some(bytes);
     }
 
     let method_lower = method.to_ascii_lowercase();
@@ -417,6 +469,9 @@ async fn handle_bot_api(
         }
     } else if let Some(req_body) = body_opt {
         if (req_method != Method::GET && req_method != Method::HEAD) || has_body_headers {
+            if let Some(cl) = content_length {
+                req_builder = req_builder.header(reqwest::header::CONTENT_LENGTH, cl);
+            }
             let stream = req_body.into_data_stream();
             req_builder = req_builder.body(reqwest::Body::wrap_stream(stream));
         }

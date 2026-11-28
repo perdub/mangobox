@@ -112,3 +112,27 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+  update-gist:
+    name: Sync LLM Export Gist
+    runs-on: ubuntu-latest
+    needs: [frontend, rust]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Generate LLM codebase Markdown export
+        run: python3 scripts/export_llm_md.py /tmp/mangobox-llm-export.md
+
+      - name: Update GitHub Gist
+        env:
+          GH_TOKEN: ${{ secrets.GIST_TOKEN }}
+          GIST_ID: 5bca8e966bf7deabc64ac9e36eb2f330
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "GIST_TOKEN secret is not configured; skipping Gist update."
+            exit 0
+          fi
+          gh gist edit "$GIST_ID" /tmp/mangobox-llm-export.md -f mangobox-llm-export.md
+          echo "Updated Gist https://gist.github.com/${{ github.repository_owner }}/$GIST_ID"

@@ -922,6 +922,48 @@ async fn test_security_path_traversal_symlink_escape_redaction_and_acls() {
         .expect("missing chat");
     assert_eq!(missing_chat.status(), StatusCode::FORBIDDEN);
 
+    // Regression 1a: Non-chat methods (getMe) succeed even when allowed_chat_ids is non-empty,
+    // while explicit disallowed chat_id on getMe is still rejected.
+    let acl_get_me = h
+        .client
+        .get(h.url(&format!("/bot{acl_vtoken}/getMe")))
+        .send()
+        .await
+        .expect("acl getMe");
+    assert_eq!(acl_get_me.status(), StatusCode::OK);
+
+    let acl_get_me_bad_chat = h
+        .client
+        .get(h.url(&format!("/bot{acl_vtoken}/getMe?chat_id=9999")))
+        .send()
+        .await
+        .expect("acl getMe bad chat");
+    assert_eq!(acl_get_me_bad_chat.status(), StatusCode::FORBIDDEN);
+
+    // Regression 1b: >10MB multipart upload with allowed ?chat_id= in query streams unbuffered (no 413)
+    let large_len = 12 * 1024 * 1024;
+    let large_payload: Vec<u8> = (0..large_len).map(|i| (i % 251) as u8).collect();
+    let expected_sha = {
+        let mut hasher = Sha256::new();
+        hasher.update(&large_payload);
+        hex::encode(hasher.finalize())
+    };
+    let form = reqwest::multipart::Form::new().part(
+        "document",
+        reqwest::multipart::Part::bytes(large_payload).file_name("large.bin"),
+    );
+    let large_resp = h
+        .client
+        .post(h.url(&format!("/bot{acl_vtoken}/sendDocument?chat_id=1001")))
+        .multipart(form)
+        .send()
+        .await
+        .expect("12MB upload with query chat_id");
+    assert_eq!(large_resp.status(), StatusCode::OK);
+    let large_json: Value = large_resp.json().await.unwrap();
+    assert_eq!(large_json["result"]["sha256"], expected_sha);
+    assert_eq!(large_json["result"]["size"], large_len);
+
     // 6. Upstream connection error redacts <REAL_TOKEN>
     let dead_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let dead_port = dead_listener.local_addr().unwrap().port();
@@ -1693,6 +1735,35 @@ async fn test_admin_api_auth_csrf_cloud_logout_tokens_audit_maintenance_metrics_
     let audit_serialized = serde_json::to_string(&audit_rows).unwrap();
     assert!(!audit_serialized.contains(real_bot_token));
 
+    // Regression 3: Audit filter values match backend ("allowed" / "denied")
+    let allowed_rows: Value = h
+        .client
+        .get(h.url("/admin/api/audit?decision=allowed&limit=20"))
+        .bearer_auth(api_key)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let allowed_arr = allowed_rows.as_array().unwrap();
+    assert!(!allowed_arr.is_empty());
+    assert!(allowed_arr.iter().all(|r| r["decision"] == "allowed"));
+
+    let denied_rows: Value = h
+        .client
+        .get(h.url("/admin/api/audit?decision=denied&limit=20"))
+        .bearer_auth(api_key)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let denied_arr = denied_rows.as_array().unwrap();
+    assert!(!denied_arr.is_empty());
+    assert!(denied_arr.iter().all(|r| r["decision"] == "denied"));
+
     // 6. Trigger POST /admin/api/maintenance/cleanup (place an expired file first)
     let expired_file: PathBuf = h
         .config
@@ -1758,4 +1829,93 @@ async fn test_admin_api_auth_csrf_cloud_logout_tokens_audit_maintenance_metrics_
     let readyz_json: Value = readyz.json().await.unwrap();
     assert_eq!(readyz_json["ok"], true);
     assert_eq!(readyz_json["status"], "ready");
+}
+
+#[tokio::test]
+async fn test_payments_callback_preset_combined_filters_dispatch() {
+    let h = TestHarness::start().await;
+    let bot = h
+        .create_bot_direct(
+            777_888_999,
+            "777888999:PAYMENTS_BOT_SECRET",
+            IngressMode::ManagedWebhook,
+        )
+        .await;
+
+    let (pay_tok, pay_vtoken) = h
+        .store
+        .create_virtual_token(CreateTokenInput {
+            bot_id: bot.id,
+            name: "payments-svc".to_string(),
+            allow_methods: vec!["*".to_string()],
+            deny_methods: vec![],
+            allowed_chat_ids: vec![],
+            allow_file_download: false,
+            rate_limit_rps: 0,
+            rate_limit_burst: 5,
+            allow_updates: true,
+            update_mode: UpdateMode::Fanout,
+            routing_group: "payments".to_string(),
+            filter_update_types: vec![
+                "message".to_string(),
+                "callback_query".to_string(),
+                "pre_checkout_query".to_string(),
+                "shipping_query".to_string(),
+            ],
+            filter_chat_ids: vec![],
+            filter_user_ids: vec![],
+            filter_command_prefixes: vec!["/pay".to_string(), "/buy".to_string()],
+            filter_callback_prefixes: vec!["pay:".to_string(), "checkout:".to_string()],
+            enabled: true,
+        })
+        .await
+        .expect("create payments token");
+
+    let updates = [
+        json!({ "update_id": 1, "message": { "chat": { "id": 10 }, "text": "/pay pro" } }),
+        json!({ "update_id": 2, "message": { "chat": { "id": 10 }, "text": "random chat" } }),
+        json!({ "update_id": 3, "callback_query": { "id": "c1", "from": { "id": 20 }, "message": { "chat": { "id": 10 } }, "data": "pay:order_42" } }),
+        json!({ "update_id": 4, "callback_query": { "id": "c2", "from": { "id": 20 }, "message": { "chat": { "id": 10 } }, "data": "menu:back" } }),
+        json!({ "update_id": 5, "pre_checkout_query": { "id": "pc1", "from": { "id": 20 }, "currency": "USD", "total_amount": 500 } }),
+    ];
+
+    for upd in updates {
+        let resp = h
+            .client
+            .post(h.url(&format!("/tg-webhook/{}", bot.id)))
+            .header("X-Telegram-Bot-Api-Secret-Token", &bot.webhook_secret)
+            .json(&upd)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+    }
+
+    // Wait for async dispatch into polling queue
+    let mut got_ids = Vec::new();
+    for _ in 0..40 {
+        let poll = h
+            .client
+            .post(h.url(&format!("/bot{pay_vtoken}/getUpdates")))
+            .json(&json!({ "timeout": 0 }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(poll.status(), StatusCode::OK);
+        let body: Value = poll.json().await.unwrap();
+        for item in body["result"].as_array().unwrap() {
+            got_ids.push(item["update_id"].as_i64().unwrap());
+        }
+        if got_ids.len() >= 3 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    assert_eq!(
+        got_ids,
+        vec![1, 3, 5],
+        "expected /pay, pay:, and pre_checkout_query; got {got_ids:?} for token {}",
+        pay_tok.id
+    );
 }

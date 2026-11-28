@@ -132,6 +132,43 @@ impl Drop for PollerManager {
     }
 }
 
+async fn call_delete_webhook(
+    http_client: &reqwest::Client,
+    delete_webhook_url: &str,
+    bot: &BotRuntime,
+    shutdown_rx: &mut watch::Receiver<bool>,
+) -> bool {
+    tokio::select! {
+        res = http_client
+            .post(delete_webhook_url)
+            .timeout(Duration::from_secs(10))
+            .json(&serde_json::json!({ "drop_pending_updates": false }))
+            .send() => {
+            match res {
+                Ok(resp) if resp.status().is_success() => true,
+                Ok(resp) => {
+                    tracing::warn!(
+                        bot_id = bot.id,
+                        status = %resp.status(),
+                        "Upstream deleteWebhook returned non-success status"
+                    );
+                    false
+                }
+                Err(err) => {
+                    let sanitized = err.to_string().replace(&bot.real_token, &bot.real_token_masked);
+                    tracing::warn!(
+                        bot_id = bot.id,
+                        error = %sanitized,
+                        "Failed to call upstream deleteWebhook"
+                    );
+                    false
+                }
+            }
+        }
+        _ = shutdown_rx.changed() => false,
+    }
+}
+
 async fn run_poller_loop(
     config: Arc<AppConfig>,
     store: Arc<dyn StoreApi>,
@@ -146,34 +183,9 @@ async fn run_poller_loop(
     let get_updates_url = format!("{upstream_base}/bot{}/getUpdates", bot.real_token);
 
     // Clear any existing upstream webhook before starting getUpdates polling.
-    tokio::select! {
-        res = http_client
-            .post(&delete_webhook_url)
-            .timeout(Duration::from_secs(10))
-            .json(&serde_json::json!({ "drop_pending_updates": false }))
-            .send() => {
-            match res {
-                Ok(resp) if resp.status().is_success() => {}
-                Ok(resp) => {
-                    tracing::warn!(
-                        bot_id = bot.id,
-                        status = %resp.status(),
-                        "Upstream deleteWebhook returned non-success status"
-                    );
-                }
-                Err(err) => {
-                    let sanitized = err.to_string().replace(&bot.real_token, &bot.real_token_masked);
-                    tracing::warn!(
-                        bot_id = bot.id,
-                        error = %sanitized,
-                        "Failed to call upstream deleteWebhook before polling"
-                    );
-                }
-            }
-        }
-        _ = shutdown_rx.changed() => {
-            return;
-        }
+    let _ = call_delete_webhook(&http_client, &delete_webhook_url, &bot, &mut shutdown_rx).await;
+    if *shutdown_rx.borrow() {
+        return;
     }
 
     let mut last_offset = bot.last_update_offset;
@@ -250,10 +262,20 @@ async fn run_poller_loop(
                         }
                     }
                     Ok(payload) => {
+                        let code = payload.get("error_code").and_then(|v| v.as_i64());
                         let desc = payload
                             .get("description")
                             .and_then(|v| v.as_str())
                             .unwrap_or("upstream returned ok=false");
+                        if code == Some(409) {
+                            let _ = call_delete_webhook(
+                                &http_client,
+                                &delete_webhook_url,
+                                &bot,
+                                &mut shutdown_rx,
+                            )
+                            .await;
+                        }
                         transient_err = Some(desc.to_string());
                     }
                     Err(err) => {
@@ -265,6 +287,19 @@ async fn run_poller_loop(
             Ok(resp) => {
                 let status = resp.status();
                 let body = resp.text().await.unwrap_or_default();
+                if status == reqwest::StatusCode::CONFLICT {
+                    tracing::info!(
+                        bot_id = bot.id,
+                        "Upstream getUpdates returned 409 Conflict; retrying deleteWebhook"
+                    );
+                    let _ = call_delete_webhook(
+                        &http_client,
+                        &delete_webhook_url,
+                        &bot,
+                        &mut shutdown_rx,
+                    )
+                    .await;
+                }
                 let snippet: String = body.chars().take(200).collect();
                 transient_err = Some(format!("HTTP {status}: {snippet}"));
             }

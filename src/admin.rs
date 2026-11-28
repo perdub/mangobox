@@ -249,7 +249,7 @@ async fn handle_login(
         );
     }
 
-    if req.username != state.app.config.admin_user {
+    if !constant_time_eq(&req.username, &state.app.config.admin_user) {
         return json_error(StatusCode::UNAUTHORIZED, "Invalid username or password");
     }
 
@@ -989,6 +989,8 @@ fn resolve_client_ip(headers: &HeaderMap, peer: Option<IpAddr>, trust_proxy: boo
         .unwrap_or_else(|| "unknown".to_string())
 }
 
+const MAX_TRACKED_LOGIN_IPS: usize = 4096;
+
 async fn check_login_rate_limit(
     attempts: &Mutex<HashMap<String, VecDeque<Instant>>>,
     ip: &str,
@@ -1000,14 +1002,23 @@ async fn check_login_rate_limit(
     let now = Instant::now();
     let window = Duration::from_secs(60);
     let mut map = attempts.lock().await;
-    let queue = map.entry(ip.to_string()).or_default();
-    while let Some(&front) = queue.front() {
-        if now.duration_since(front) > window {
-            queue.pop_front();
-        } else {
-            break;
+
+    map.retain(|_, q| {
+        while let Some(&front) = q.front() {
+            if now.duration_since(front) > window {
+                q.pop_front();
+            } else {
+                break;
+            }
         }
+        !q.is_empty()
+    });
+
+    if !map.contains_key(ip) && map.len() >= MAX_TRACKED_LOGIN_IPS {
+        return false;
     }
+
+    let queue = map.entry(ip.to_string()).or_default();
     if queue.len() >= max_per_min as usize {
         return false;
     }

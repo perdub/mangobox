@@ -780,6 +780,10 @@ impl StoreApi for SqliteStore {
         expires_at: &str,
     ) -> Result<()> {
         let now = now_iso();
+        sqlx::query("DELETE FROM sessions WHERE expires_at <= ?")
+            .bind(&now)
+            .execute(&self.pool)
+            .await?;
         sqlx::query(
             "INSERT INTO sessions (token_hash, username, expires_at, created_at)
              VALUES (?, ?, ?, ?)",

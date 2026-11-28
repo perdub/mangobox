@@ -208,11 +208,12 @@ pub async fn sync_upstream_webhook(
     if !resp.status().is_success() {
         let status = resp.status();
         let text = resp.text().await.unwrap_or_default();
+        let safe_text = crate::redact::redact_tokens(&text, std::slice::from_ref(&bot.real_token));
         anyhow::bail!(
             "Upstream setWebhook failed for bot {} ({}): {}",
             bot.id,
             status,
-            text
+            safe_text
         );
     }
 

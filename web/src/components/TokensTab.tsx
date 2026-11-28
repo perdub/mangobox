@@ -35,6 +35,11 @@ import {
   type BadgeTone,
 } from './ui';
 
+function parseNonNegativeInt(val: number | string, fallback: number): number {
+  const n = Number(val);
+  return Number.isFinite(n) && n >= 0 ? Math.floor(n) : fallback;
+}
+
 function updateModeTone(mode: UpdateMode): BadgeTone {
   switch (mode) {
     case 'fanout':
@@ -191,8 +196,8 @@ export function TokensTab({
         deny_methods: parseCsvStrings(form.deny_methods),
         allowed_chat_ids: parseCsvInts(form.allowed_chat_ids),
         allow_file_download: form.allow_file_download,
-        rate_limit_rps: Number(form.rate_limit_rps) || 20,
-        rate_limit_burst: Number(form.rate_limit_burst) || 40,
+        rate_limit_rps: parseNonNegativeInt(form.rate_limit_rps, 0),
+        rate_limit_burst: Math.max(1, parseNonNegativeInt(form.rate_limit_burst, 5)),
         allow_updates: form.allow_updates,
         update_mode: form.update_mode,
         routing_group: form.routing_group.trim(),
@@ -224,8 +229,8 @@ export function TokensTab({
         deny_methods: parseCsvStrings(form.deny_methods),
         allowed_chat_ids: parseCsvInts(form.allowed_chat_ids),
         allow_file_download: form.allow_file_download,
-        rate_limit_rps: Number(form.rate_limit_rps) || 20,
-        rate_limit_burst: Number(form.rate_limit_burst) || 40,
+        rate_limit_rps: parseNonNegativeInt(form.rate_limit_rps, 0),
+        rate_limit_burst: Math.max(1, parseNonNegativeInt(form.rate_limit_burst, 5)),
         allow_updates: form.allow_updates,
         update_mode: form.update_mode,
         routing_group: form.routing_group.trim(),
@@ -797,10 +802,13 @@ function TokenFormFields({
           <Field label={t.tokens.form.rateLimitRps}>
             <Input
               type="number"
-              min={1}
+              min={0}
               value={form.rate_limit_rps}
               onChange={(e) =>
-                setForm((f) => ({ ...f, rate_limit_rps: Number(e.target.value) }))
+                setForm((f) => ({
+                  ...f,
+                  rate_limit_rps: parseNonNegativeInt(e.target.value, 0),
+                }))
               }
             />
           </Field>

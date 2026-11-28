@@ -48,8 +48,6 @@ async fn main() -> Result<()> {
         .build()
         .context("Failed to build HTTP client")?;
 
-    bootstrap_bots(&config, store.as_ref(), &http_client).await;
-
     let metrics = Arc::new(Metrics::default());
     let audit_tx = sqlite_store.spawn_audit_worker(config.audit_max_rows, metrics.clone());
 
@@ -74,7 +72,7 @@ async fn main() -> Result<()> {
         config: config.clone(),
         store: store.clone(),
         update_router: update_router.clone(),
-        http_client,
+        http_client: http_client.clone(),
         metrics,
         supervisor_status: supervisor_status.clone(),
         audit_tx,
@@ -90,6 +88,12 @@ async fn main() -> Result<()> {
         shutdown_rx.clone(),
     );
     janitor::spawn(config.clone(), shutdown_rx.clone());
+
+    if !config.disable_supervisor {
+        wait_for_upstream_ready(&config.upstream_url, Duration::from_secs(15), &shutdown_rx).await;
+    }
+
+    bootstrap_bots(&config, store.as_ref(), &http_client).await;
 
     if let Err(err) = update_router.sync_all_bots().await {
         tracing::warn!(error = %err, "Initial bot ingress synchronization completed with warnings");
@@ -216,6 +220,34 @@ async fn ensure_admin_user(config: &AppConfig, store: &dyn StoreApi) -> Result<(
     }
 
     Ok(())
+}
+
+async fn wait_for_upstream_ready(
+    upstream_url: &str,
+    timeout: Duration,
+    shutdown_rx: &watch::Receiver<bool>,
+) {
+    let (host, port) = supervisor::parse_upstream_host_port(upstream_url);
+    let addr = format!("{host}:{port}");
+    let deadline = tokio::time::Instant::now() + timeout;
+
+    loop {
+        if *shutdown_rx.borrow() {
+            return;
+        }
+        if tokio::net::TcpStream::connect(&addr).await.is_ok() {
+            tracing::info!(addr = %addr, "Upstream telegram-bot-api TCP port is ready");
+            return;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            tracing::warn!(
+                addr = %addr,
+                "Timed out waiting for upstream telegram-bot-api TCP readiness; continuing startup"
+            );
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
 }
 
 async fn bootstrap_bots(config: &AppConfig, store: &dyn StoreApi, http_client: &reqwest::Client) {

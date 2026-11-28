@@ -133,6 +133,12 @@ fn matches_any_glob(patterns: &[String], method_lower: &str) -> bool {
     })
 }
 
+/// Extract numeric `chat_id` from URL query parameters alone (without reading request body).
+pub fn extract_chat_id_from_query(query: Option<&str>) -> Option<i64> {
+    let q = query?;
+    extract_chat_id_from_urlencoded(q.as_bytes())
+}
+
 /// Extract numeric `chat_id` from query parameters or supported request body formats.
 pub async fn extract_chat_id(
     query: Option<&str>,
@@ -140,10 +146,8 @@ pub async fn extract_chat_id(
     body: &[u8],
     max_multipart_bytes: usize,
 ) -> Option<i64> {
-    if let Some(q) = query {
-        if let Some(id) = extract_chat_id_from_urlencoded(q.as_bytes()) {
-            return Some(id);
-        }
+    if let Some(id) = extract_chat_id_from_query(query) {
+        return Some(id);
     }
 
     if body.is_empty() {
@@ -214,9 +218,39 @@ fn parse_json_i64(val: &serde_json::Value) -> Option<i64> {
     }
 }
 
+/// Return `true` if a Bot API method operates on a target chat and must supply `chat_id`
+/// when `allowed_chat_ids` is restricted.
+pub fn method_requires_chat_id(method: &str) -> bool {
+    let m = method.trim().to_ascii_lowercase();
+    const PREFIXES: &[&str] = &[
+        "send", "forward", "copy", "edit", "delete", "ban", "unban", "kick", "pin", "unpin",
+        "getchat", "setchat",
+    ];
+    if PREFIXES.iter().any(|p| m.starts_with(p)) {
+        return true;
+    }
+    matches!(
+        m.as_str(),
+        "leavechat"
+            | "restrictchatmember"
+            | "promotechatmember"
+            | "exportchatinvitelink"
+            | "createchatinvitelink"
+            | "editchatinvitelink"
+            | "revokechatinvitelink"
+            | "approvechatjoinrequest"
+            | "declinechatjoinrequest"
+            | "stoppoll"
+            | "stopmessagelivelocation"
+    )
+}
+
 /// Check whether `chat_id` satisfies `token.allowed_chat_ids`.
+/// Methods that do not operate on chats (e.g., `getMe`, `getFile`, `answerCallbackQuery`)
+/// are allowed when `chat_id` is omitted, while any explicitly supplied `chat_id` is always checked.
 pub fn check_chat_id_allowed(
     token: &VirtualTokenRecord,
+    method: &str,
     chat_id: Option<i64>,
 ) -> Result<(), String> {
     if token.allowed_chat_ids.is_empty() {
@@ -226,7 +260,10 @@ pub fn check_chat_id_allowed(
     match chat_id {
         Some(id) if token.allowed_chat_ids.contains(&id) => Ok(()),
         Some(id) => Err(format!("chat_id {id} is not in token allowed_chat_ids")),
-        None => Err("chat_id is required when token restricts allowed_chat_ids".to_string()),
+        None if !method_requires_chat_id(method) => Ok(()),
+        None => Err(format!(
+            "chat_id is required for '{method}' when token restricts allowed_chat_ids"
+        )),
     }
 }
 
@@ -380,12 +417,18 @@ mod tests {
     #[test]
     fn test_check_chat_id_allowed() {
         let mut token = sample_token();
-        assert!(check_chat_id_allowed(&token, None).is_ok());
+        assert!(check_chat_id_allowed(&token, "sendMessage", None).is_ok());
 
         token.allowed_chat_ids = vec![100, -200];
-        assert!(check_chat_id_allowed(&token, Some(100)).is_ok());
-        assert!(check_chat_id_allowed(&token, Some(-200)).is_ok());
-        assert!(check_chat_id_allowed(&token, Some(300)).is_err());
-        assert!(check_chat_id_allowed(&token, None).is_err());
+        assert!(check_chat_id_allowed(&token, "sendMessage", Some(100)).is_ok());
+        assert!(check_chat_id_allowed(&token, "sendMessage", Some(-200)).is_ok());
+        assert!(check_chat_id_allowed(&token, "sendMessage", Some(300)).is_err());
+        assert!(check_chat_id_allowed(&token, "sendMessage", None).is_err());
+
+        // Non-chat methods pass when chat_id is omitted, but reject disallowed explicit chat_id.
+        assert!(check_chat_id_allowed(&token, "getMe", None).is_ok());
+        assert!(check_chat_id_allowed(&token, "getFile", None).is_ok());
+        assert!(check_chat_id_allowed(&token, "answerCallbackQuery", None).is_ok());
+        assert!(check_chat_id_allowed(&token, "getMe", Some(300)).is_err());
     }
 }

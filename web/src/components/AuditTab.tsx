@@ -39,8 +39,8 @@ export function AuditTab({
 
   function formatDecision(decision: string): string {
     const d = decision.toLowerCase();
-    if (d === 'allow') return t.audit.decisions.allow;
-    if (d === 'deny') return t.audit.decisions.deny;
+    if (d === 'allowed' || d === 'allow') return t.audit.decisions.allowed;
+    if (d === 'denied' || d === 'deny') return t.audit.decisions.denied;
     if (d === 'rate_limited') return t.audit.decisions.rate_limited;
     if (d === 'upstream_error') return t.audit.decisions.upstream_error;
     return decision;
@@ -125,8 +125,8 @@ export function AuditTab({
             className="py-1.5 text-xs"
           >
             <option value="">{t.audit.allDecisions}</option>
-            <option value="allow">{t.audit.decisions.allow}</option>
-            <option value="deny">{t.audit.decisions.deny}</option>
+            <option value="allowed">{t.audit.decisions.allowed}</option>
+            <option value="denied">{t.audit.decisions.denied}</option>
             <option value="rate_limited">{t.audit.decisions.rate_limited}</option>
             <option value="upstream_error">{t.audit.decisions.upstream_error}</option>
           </Select>

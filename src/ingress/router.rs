@@ -7,7 +7,7 @@ use async_trait::async_trait;
 use axum::http::StatusCode;
 use axum::response::Response;
 use serde::Serialize;
-use tokio::sync::{Mutex, Notify, RwLock};
+use tokio::sync::{Mutex, Notify, RwLock, Semaphore};
 use tokio::time::Instant;
 
 use crate::config::AppConfig;
@@ -44,10 +44,23 @@ const UPDATE_TYPE_KEYS: &[&str] = &[
     "removed_chat_boost",
 ];
 
-#[derive(Debug, Default)]
+const MAX_CONCURRENT_WEBHOOK_DELIVERIES: usize = 16;
+
+#[derive(Debug)]
 pub struct TokenQueue {
     pub queue: Mutex<VecDeque<serde_json::Value>>,
     pub notify: Arc<Notify>,
+    pub webhook_sem: Arc<Semaphore>,
+}
+
+impl Default for TokenQueue {
+    fn default() -> Self {
+        Self {
+            queue: Mutex::new(VecDeque::new()),
+            notify: Arc::new(Notify::new()),
+            webhook_sem: Arc::new(Semaphore::new(MAX_CONCURRENT_WEBHOOK_DELIVERIES)),
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -243,25 +256,47 @@ impl UpdateRouter {
             }
         }
 
-        if !token.filter_command_prefixes.is_empty() {
-            match meta.command.as_ref() {
-                Some(cmd)
-                    if token
-                        .filter_command_prefixes
-                        .iter()
-                        .any(|prefix| cmd.starts_with(prefix)) => {}
-                _ => return false,
-            }
-        }
+        let has_cmd_filter = !token.filter_command_prefixes.is_empty();
+        let has_cb_filter = !token.filter_callback_prefixes.is_empty();
 
-        if !token.filter_callback_prefixes.is_empty() {
-            match meta.callback_data.as_ref() {
-                Some(data)
-                    if token
-                        .filter_callback_prefixes
-                        .iter()
-                        .any(|prefix| data.starts_with(prefix)) => {}
-                _ => return false,
+        if has_cmd_filter || has_cb_filter {
+            let is_msg_type = matches!(
+                meta.update_type.as_str(),
+                "message"
+                    | "edited_message"
+                    | "channel_post"
+                    | "edited_channel_post"
+                    | "business_message"
+                    | "edited_business_message"
+            );
+            if is_msg_type {
+                if has_cmd_filter {
+                    match meta.command.as_ref() {
+                        Some(cmd)
+                            if token
+                                .filter_command_prefixes
+                                .iter()
+                                .any(|prefix| cmd.starts_with(prefix)) => {}
+                        _ => return false,
+                    }
+                } else {
+                    return false;
+                }
+            } else if meta.update_type == "callback_query" {
+                if has_cb_filter {
+                    match meta.callback_data.as_ref() {
+                        Some(data)
+                            if token
+                                .filter_callback_prefixes
+                                .iter()
+                                .any(|prefix| data.starts_with(prefix)) => {}
+                        _ => return false,
+                    }
+                } else {
+                    return false;
+                }
+            } else if !token.filter_update_types.contains(&meta.update_type) {
+                return false;
             }
         }
 
@@ -299,6 +334,8 @@ impl UpdateRouter {
                 return false;
             }
 
+            let tq = self.get_or_create_queue(token.id).await;
+            let sem = Arc::clone(&tq.webhook_sem);
             let http_client = self.http_client.clone();
             let store = self.store.clone();
             let metrics = self.metrics.clone();
@@ -308,6 +345,9 @@ impl UpdateRouter {
             let secret = token.virtual_webhook_secret.clone();
 
             tokio::spawn(async move {
+                let Ok(_permit) = sem.acquire_owned().await else {
+                    return;
+                };
                 webhook::deliver_webhook(
                     http_client,
                     store,
@@ -1130,6 +1170,34 @@ mod tests {
         assert!(!UpdateRouter::matches_filters(&t, &msg_meta));
         t.filter_callback_prefixes = vec!["other:".to_string()];
         assert!(!UpdateRouter::matches_filters(&t, &cb_meta));
+
+        // 6. Combined payments_callback style filters (message commands + callbacks + pre_checkout)
+        let mut pay = make_token(1, 1, UpdateMode::Fanout);
+        pay.filter_update_types = vec![
+            "message".to_string(),
+            "callback_query".to_string(),
+            "pre_checkout_query".to_string(),
+            "shipping_query".to_string(),
+        ];
+        pay.filter_command_prefixes = vec!["/pay".to_string(), "/buy".to_string()];
+        pay.filter_callback_prefixes = vec!["pay:".to_string(), "checkout:".to_string()];
+
+        let pay_cmd = UpdateRouter::extract_metadata(&serde_json::json!({
+            "update_id": 10,
+            "message": { "chat": { "id": 100 }, "from": { "id": 200 }, "text": "/pay 500" }
+        }));
+        let plain_msg = UpdateRouter::extract_metadata(&serde_json::json!({
+            "update_id": 11,
+            "message": { "chat": { "id": 100 }, "from": { "id": 200 }, "text": "hello" }
+        }));
+        let pre_checkout = UpdateRouter::extract_metadata(&serde_json::json!({
+            "update_id": 12,
+            "pre_checkout_query": { "id": "pc1", "from": { "id": 200 }, "currency": "USD", "total_amount": 100 }
+        }));
+        assert!(UpdateRouter::matches_filters(&pay, &pay_cmd));
+        assert!(!UpdateRouter::matches_filters(&pay, &plain_msg));
+        assert!(UpdateRouter::matches_filters(&pay, &cb_meta));
+        assert!(UpdateRouter::matches_filters(&pay, &pre_checkout));
     }
 
     #[tokio::test]

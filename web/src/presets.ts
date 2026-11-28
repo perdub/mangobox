@@ -203,7 +203,7 @@ const BASE_PRESETS: Omit<TokenPresetConfig, 'label' | 'tagline' | 'hint'>[] = [
     allow_updates: true,
     update_mode: 'fanout',
     routing_group: 'payments',
-    filter_update_types: ['callback_query', 'pre_checkout_query', 'shipping_query'],
+    filter_update_types: ['message', 'callback_query', 'pre_checkout_query', 'shipping_query'],
     filter_chat_ids: [],
     filter_user_ids: [],
     filter_command_prefixes: ['/pay', '/buy'],

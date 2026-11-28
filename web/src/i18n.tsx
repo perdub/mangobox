@@ -325,8 +325,8 @@ export interface Translations {
     filterDecisionAria: string;
     allDecisions: string;
     decisions: {
-      allow: string;
-      deny: string;
+      allowed: string;
+      denied: string;
       rate_limited: string;
       upstream_error: string;
     };
@@ -717,8 +717,8 @@ const EN: Translations = {
     filterDecisionAria: 'Filter by decision',
     allDecisions: 'All Decisions',
     decisions: {
-      allow: 'allow',
-      deny: 'deny',
+      allowed: 'allowed',
+      denied: 'denied',
       rate_limited: 'rate_limited',
       upstream_error: 'upstream_error',
     },
@@ -1106,8 +1106,8 @@ const RU: Translations = {
     filterDecisionAria: 'Фильтр по решению',
     allDecisions: 'Все решения',
     decisions: {
-      allow: 'разрешено (allow)',
-      deny: 'запрещено (deny)',
+      allowed: 'разрешено (allowed)',
+      denied: 'запрещено (denied)',
       rate_limited: 'лимит (rate_limited)',
       upstream_error: 'ошибка upstream',
     },
